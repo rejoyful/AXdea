@@ -50,7 +50,7 @@ const MARKUP = `
   </div>
 
   <div class="modal-scrim" id="card-modal" hidden>
-    <div class="modal idea-card" id="idea-card">
+    <div class="modal idea-card" id="idea-card" role="dialog" aria-modal="true" tabindex="-1">
       <div class="card-head" id="card-head"></div>
       <div class="card-body" id="card-body"></div>
       <div class="card-social" id="card-social"></div>
@@ -70,8 +70,10 @@ const MARKUP = `
   <div class="modal-scrim" id="compose-modal" hidden>
     <div class="modal compose-card">
       <h2 id="compose-title">새 아이디어 띄우기</h2>
-      <input type="text" id="c-title" placeholder="한 줄 제목" maxlength="60" autocomplete="off"/>
-      <textarea id="c-body" placeholder="무엇을 해보고 싶나요? 어떤 불편을 풀고 싶나요?" maxlength="1000" rows="6"></textarea>
+      <input type="text" id="c-title" placeholder="한 줄 제목" maxlength="60" autocomplete="off" aria-describedby="c-title-err c-title-count"/>
+      <div class="field-meta"><span class="field-err" id="c-title-err" role="alert" hidden>제목을 한 줄로 적어 주세요.</span><span class="field-count" id="c-title-count">0/60</span></div>
+      <textarea id="c-body" placeholder="무엇을 해보고 싶나요? 어떤 불편을 풀고 싶나요?" maxlength="1000" rows="6" aria-describedby="c-body-count"></textarea>
+      <div class="field-meta"><span></span><span class="field-count" id="c-body-count">0/1000</span></div>
       <label class="field-label">카테고리</label>
       <div class="chip-picker" id="c-category"></div>
       <label class="field-label">색상</label>

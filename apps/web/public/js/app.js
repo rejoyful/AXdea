@@ -6,6 +6,7 @@ import { isRevealer, sha256HexSync, pickAvatar, stepBody, resolveWall, resolveWa
 
 const $ = (s) => document.querySelector(s);
 const TOP_INSET = 92; // 전광판 아래로만 아이디어가 돌아다니도록 상단 여백(스테이지 기준)
+const REDUCED_MOTION = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const catOf = (key) => CATEGORIES.find((c) => c.key === key) || CATEGORIES[CATEGORIES.length - 1];
 // scale로 인물이 원 안을 꽉 채우게(비어보이는 아바타 개선)
 const avatarUrl = (style, seed) => `https://api.dicebear.com/9.x/${style}/svg?seed=${encodeURIComponent(seed)}&scale=115`;
@@ -306,8 +307,13 @@ function makeChar(idea) {
   const ANIMS = ["anim-spin", "anim-wobble", "anim-pulse", "anim-float", "anim-jelly", "anim-sway", "anim-heartbeat", "anim-swing"];
   ball.classList.add(ANIMS[Math.floor(Math.random() * ANIMS.length)]);
   ball.style.animationDelay = (-Math.random() * 4).toFixed(2) + "s";
+  // 키보드로도 열 수 있게(Tab 이동 · Enter/Space 열기) + 화면낭독기용 이름
+  el.tabIndex = 0;
+  el.setAttribute("role", "button");
+  el.setAttribute("aria-label", `${idea.title} · ${catOf(idea.category).label}`);
   stage.appendChild(el);
   attachDrag(el, idea.id);
+  attachPeek(el, idea.id);
 
   const { W, H } = stageSize();
   const r = R();
@@ -380,6 +386,9 @@ function updateCharCounts(id) {
   if (like) { if (l > 0) { like.innerHTML = `${icon("heart-fill", 12)}${l}`; like.hidden = false; } else like.hidden = true; }
   if (coff) { if (f > 0) { coff.innerHTML = `${icon("coffee-fill", 12)}${f}`; coff.hidden = false; } else coff.hidden = true; }
   if (cmt) { if (c > 0) { cmt.innerHTML = `${icon("chat-circle", 12)}${c}`; cmt.hidden = false; } else cmt.hidden = true; }
+  // 이름표(카테고리+숫자) 절반 폭 — 화면 가장자리에서 이름표가 잘리지 않게 이동 범위 계산에 씀
+  const info = b.el.querySelector(".char-info");
+  b.labelHalf = info ? (info.offsetWidth / 2) * b.scale : 0;
 }
 async function refreshCounts() {
   const { cc, pc, nc, fc, lc, mine } = await loadCounts();
@@ -435,6 +444,7 @@ function rerenderAuthors() {
     const mine = !!state.me && idea && idea.author === state.me;
     // 관리자(전체열람)는 모든 이름, 그 외엔 본인 글 이름만 표시
     const show = idea && (state.reveal || mine);
+    b.hasAuthor = !!show;
     let tag = b.el.querySelector(".char-author");
     if (show) {
       if (!tag) { tag = document.createElement("div"); tag.className = "char-author"; b.el.appendChild(tag); }
@@ -442,6 +452,22 @@ function rerenderAuthors() {
       tag.classList.toggle("self", mine); // 본인 글이면 이름이 잔잔히 깜빡
     } else if (tag) { tag.remove(); }
   });
+}
+
+// 이름표(카테고리·숫자)는 공보다 넓다 → 가로는 이름표 절반 폭, 세로는 아래 이름표/위 작성자표 높이만큼 안쪽에 머물게
+function keepLabelIn(b) {
+  const rg = b.region, s = b.scale || 1;
+  const hw = Math.max(b.r, b.labelHalf || 0);
+  if (rg.x1 - rg.x0 > 2 * hw) {
+    if (b.x < rg.x0 + hw) { b.x = rg.x0 + hw; b.vx = Math.abs(b.vx); }
+    else if (b.x > rg.x1 - hw) { b.x = rg.x1 - hw; b.vx = -Math.abs(b.vx); }
+  }
+  const top = b.r + (b.hasAuthor ? 20 * s : 0);
+  const bottom = b.r + 16 * s;
+  if (rg.y1 - rg.y0 > top + bottom) {
+    if (b.y < rg.y0 + top) { b.y = rg.y0 + top; b.vy = Math.abs(b.vy); }
+    else if (b.y > rg.y1 - bottom) { b.y = rg.y1 - bottom; b.vy = -Math.abs(b.vy); }
+  }
 }
 
 function loop() {
@@ -454,8 +480,8 @@ function loopBody() {
   // 이동 + (자기 영역의) 벽
   for (const id of ids) {
     const b = state.bodies.get(id);
-    if (b.hidden || b.dragging) continue;
-    let nb = stepBody(b, 1);
+    if (b.hidden || b.dragging || b.held) continue; // 마우스를 올렸거나 포커스된 캐릭터는 멈춰서 누르기 쉽게
+    let nb = stepBody(b, REDUCED_MOTION ? 0.35 : 1); // 움직임 줄이기 설정이면 천천히
     nb = resolveWallRegion(nb, b.region, 0.9);
     // 마찰 + 최소 속도(완전 정지 방지)
     nb.vx *= 0.995; nb.vy *= 0.995;
@@ -472,14 +498,15 @@ function loopBody() {
       for (let j = i + 1; j < arr.length; j++) {
         const a = state.bodies.get(arr[i]), c = state.bodies.get(arr[j]);
         const [na, nc] = resolveCollision(a, c);
-        if (!a.dragging) Object.assign(a, na);
-        if (!c.dragging) Object.assign(c, nc);
+        if (!a.dragging && !a.held) Object.assign(a, na);
+        if (!c.dragging && !c.held) Object.assign(c, nc);
       }
     }
   }
   for (const id of ids) {
     const b = state.bodies.get(id);
     if (b.hidden) continue;
+    if (!b.dragging) keepLabelIn(b);
     b.el.style.transform = `translate(${b.x}px, ${b.y}px) scale(${b.scale})`;
   }
   if (!effectiveSplit()) updateCats(W, H);
@@ -742,6 +769,8 @@ function attachDrag(el, id) {
   let startX, startY, moved, lastX, lastY, lastT;
   const onDown = (e) => {
     const b = state.bodies.get(id);
+    b.held = false; // 잡는 순간 멈춤 해제 → 던지면 바로 날아가게
+    hideTip();
     b.dragging = true;
     el.classList.add("dragging");
     el.setPointerCapture(e.pointerId);
@@ -777,12 +806,60 @@ function attachDrag(el, id) {
   el.addEventListener("pointerup", onUp);
   el.addEventListener("pointercancel", onUp);
 }
+// 캔버스 말풍선 — 마우스를 올리거나(Tab) 포커스하면 아이디어 제목을 보여주고, 그 캐릭터는 멈춘다
+function attachPeek(el, id) {
+  const hold = (on) => { const b = state.bodies.get(id); if (b) b.held = on; };
+  el.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") return; hold(true); showTip(el, id); });
+  el.addEventListener("pointerleave", (e) => {
+    if (e.pointerType !== "mouse") return;
+    if (!el.matches(":focus-visible")) { hold(false); hideTip(); }
+  });
+  el.addEventListener("focus", () => { if (el.matches(":focus-visible")) { hold(true); showTip(el, id); } });
+  el.addEventListener("blur", () => { hold(false); hideTip(); });
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); hideTip(); openCard(id); }
+  });
+}
+function showTip(el, id) {
+  const idea = state.ideas.find((i) => i.id === id);
+  if (!idea) return;
+  let tip = document.getElementById("char-tip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "char-tip"; tip.className = "char-tip"; tip.setAttribute("role", "tooltip");
+    stage.appendChild(tip);
+  }
+  tip.innerHTML = `<span class="ct-text">${esc(idea.title)}</span>`;
+  tip.style.setProperty("--cat-hue", catOf(idea.category).hue);
+  tip.hidden = false;
+  const sr = stage.getBoundingClientRect(), cr = el.getBoundingClientRect();
+  const author = el.querySelector(".char-author");
+  const top = author ? Math.min(cr.top, author.getBoundingClientRect().top) : cr.top;
+  const tw = tip.offsetWidth, th = tip.offsetHeight, cx = cr.left + cr.width / 2 - sr.left;
+  const x = Math.max(8, Math.min(sr.width - tw - 8, cx - tw / 2));
+  let y = top - sr.top - th - 10, below = false;
+  if (y < TOP_INSET) { // 위가 좁으면(전광판에 가림) 아래 이름표 밑으로
+    const info = el.querySelector(".char-info");
+    const bottom = info ? Math.max(cr.bottom, info.getBoundingClientRect().bottom) : cr.bottom;
+    y = bottom - sr.top + 10; below = true;
+  }
+  tip.classList.toggle("below", below);
+  tip.style.setProperty("--caret-x", `${Math.round(Math.max(14, Math.min(tw - 14, cx - x)))}px`);
+  tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+function hideTip() { const tip = document.getElementById("char-tip"); if (tip) tip.hidden = true; }
+
 function pt(e) {
   const rect = stage.getBoundingClientRect();
   return { x: e.clientX - rect.left, y: e.clientY - rect.top };
 }
 
 // ---------- 아이디어 카드 ----------
+// 정확한 날짜·시각 (상대시간에 마우스 올리면 보임)
+function fullDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleString("ko-KR", { year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
 function timeAgo(iso) {
   const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
   if (s < 60) return "방금";
@@ -793,6 +870,17 @@ function timeAgo(iso) {
 async function openCard(id) {
   const idea = state.ideas.find((i) => i.id === id);
   if (!idea) return;
+  hideTip();
+  state.bodies.forEach((b) => { b.held = false; });
+  // 처음 열 때만(내용 갱신으로 다시 불릴 땐 제외): 닫을 때 돌아갈 캐릭터 기억 + 키보드로 열었으면 포커스를 카드 안으로
+  const fresh = $("#card-modal").hidden;
+  let kbOpen = false;
+  if (fresh) {
+    const opener = document.activeElement;
+    const isChar = !!(opener && opener.classList && opener.classList.contains("char"));
+    state.cardOpener = isChar ? opener : null;
+    kbOpen = isChar && opener.matches(":focus-visible");
+  }
   state.openId = id;
   const cat = catOf(idea.category);
   $("#card-head").innerHTML = `
@@ -833,6 +921,7 @@ async function openCard(id) {
   if (csp) { csp.innerHTML = sentButtonsHTML(); state.cSent = null; wireSentPicker(csp, (s) => { state.cSent = s; }); }
   renderSocial(id);
   $("#card-modal").hidden = false;
+  if (kbOpen) $("#idea-card").focus({ preventScroll: true }); // 다음 Tab 이 카드 안 첫 버튼으로 가게
   renderComments(await loadComments(id));
 }
 function sentimentBadge(s) {
@@ -855,7 +944,7 @@ function commentAvatar(c, mine, isReply) {
 }
 function commentNode(c, isReply) {
   const mine = !!state.me && c.author === state.me;
-  const who = mine ? `<span class="c-who me">나</span>`
+  const who = mine ? `<span class="c-who self">나</span>`
     : state.reveal ? `<span class="c-who">${esc(c.author)}</span>`
     : `<span class="c-who anon">익명</span>`;
   const ctrls =
@@ -865,7 +954,7 @@ function commentNode(c, isReply) {
   return `<div class="comment${isReply ? " reply" : ""}${mine ? " mine" : ""}" data-id="${c.id}">
     ${commentAvatar(c, mine, isReply)}
     <div class="c-col">
-      <div class="c-head">${who}${sentimentBadge(c.sentiment)}<time class="c-when">${timeAgo(c.created_at)}</time></div>
+      <div class="c-head">${who}${sentimentBadge(c.sentiment)}<time class="c-when" datetime="${esc(c.created_at || "")}" title="${esc(fullDate(c.created_at))}">${timeAgo(c.created_at)}</time></div>
       <p class="c-text">${esc(c.body)}</p>
       ${ctrls ? `<div class="c-actions">${ctrls}</div>` : ""}
     </div>
@@ -876,6 +965,8 @@ function renderComments(list) {
   // 스크롤이 이미 바닥 근처일 때만 새 렌더 후 바닥으로 (읽는 중 스크롤 튐 방지)
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   state.openComments = list;
+  const ci = $("#comment-input");
+  if (ci) ci.placeholder = list.length ? "댓글을 남겨보세요" : "첫 댓글을 남겨보세요";
   if (!list.length) {
     box.innerHTML = `<div class="comment-empty">${icon("chat-circle", 16)}<span>아직 댓글이 없어요. 첫 반응을 남겨보세요.</span></div>`;
     return;
@@ -1158,6 +1249,8 @@ function openCompose() {
   $("#compose-title").textContent = "새 아이디어 띄우기";
   $("#c-save").textContent = "띄우기 🎈";
   renderComposePickers();
+  setTitleError(false); updateComposeMeta();
+  state.composeOrig = { title: "", body: "" };
   $("#compose-modal").hidden = false;
   setTimeout(() => $("#c-title").focus(), 50);
 }
@@ -1171,35 +1264,64 @@ function openEdit(id) {
   $("#compose-title").textContent = "아이디어 수정";
   $("#c-save").textContent = "수정 저장";
   renderComposePickers();
+  setTitleError(false); updateComposeMeta();
+  state.composeOrig = { title: idea.title || "", body: idea.body || "" };
   $("#card-modal").hidden = true;
   $("#compose-modal").hidden = false;
   setTimeout(() => $("#c-title").focus(), 50);
 }
+// 작성 창: 글자 수 표시(90% 넘으면 주황) + 제목 오류 안내 초기화
+function updateComposeMeta() {
+  [["#c-title", "#c-title-count"], ["#c-body", "#c-body-count"]].forEach(([inp, cnt]) => {
+    const el = $(inp), c = $(cnt);
+    if (!el || !c) return;
+    const max = Number(el.getAttribute("maxlength")) || 0, n = el.value.length;
+    c.textContent = `${n}/${max}`;
+    c.classList.toggle("near", max && n >= max * 0.9);
+  });
+}
+function setTitleError(on) {
+  const err = $("#c-title-err"), inp = $("#c-title");
+  if (err) err.hidden = !on;
+  if (inp) { if (on) inp.setAttribute("aria-invalid", "true"); else inp.removeAttribute("aria-invalid"); }
+}
+$("#c-title").addEventListener("input", () => { updateComposeMeta(); if ($("#c-title").value.trim()) setTitleError(false); });
+$("#c-body").addEventListener("input", updateComposeMeta);
+
 async function saveIdea() {
   const title = $("#c-title").value.trim();
-  if (!title) { $("#c-title").focus(); return; }
-  const fields = { title, body: $("#c-body").value.trim(), category: state.compose.category, color: state.compose.color };
-  // 수정 모드
-  if (state.editId) {
-    const id = state.editId;
-    const ok = await updateIdea(id, fields);
-    if (!ok) return;
-    updateCharVisual(id);
-    state.editId = null;
+  if (!title) { setTitleError(true); $("#c-title").focus(); return; }
+  if (saveIdea.busy) return; // 저장 중 두 번 눌러 같은 아이디어가 두 개 생기는 것 방지
+  saveIdea.busy = true;
+  const btn = $("#c-save");
+  btn.disabled = true;
+  try {
+    const fields = { title, body: $("#c-body").value.trim(), category: state.compose.category, color: state.compose.color };
+    // 수정 모드
+    if (state.editId) {
+      const id = state.editId;
+      const ok = await updateIdea(id, fields);
+      if (!ok) return;
+      updateCharVisual(id);
+      state.editId = null;
+      $("#compose-modal").hidden = true;
+      if (state.openId === id) openCard(id);
+      return;
+    }
+    // 신규 작성
+    const row = await addIdea({ ...fields, author: state.me });
+    if (!row) return;
+    state.ideas.push(row);
+    makeChar(row);
+    if (state.reveal) rerenderAuthors();
+    applyFilter();
+    updateEmpty();
+    relayout();
     $("#compose-modal").hidden = true;
-    if (state.openId === id) openCard(id);
-    return;
+  } finally {
+    saveIdea.busy = false;
+    btn.disabled = false;
   }
-  // 신규 작성
-  const row = await addIdea({ ...fields, author: state.me });
-  if (!row) return;
-  state.ideas.push(row);
-  makeChar(row);
-  if (state.reveal) rerenderAuthors();
-  applyFilter();
-  updateEmpty();
-  relayout();
-  $("#compose-modal").hidden = true;
 }
 
 // ---------- 전체 아이디어 목록 ----------
@@ -1234,12 +1356,14 @@ function openList() {
           const cat = catOf(i.category), rj = isRejected(i), sel = isSelected(i), pk = isPicked(i), mine = !!state.me && i.author === state.me;
           const l = L(i), f = F(i), p = P(i), n = N(i), c = C(i);
           const author = (state.reveal || mine) ? `<span class="li-author${mine ? " self" : ""}">${esc(i.author)}</span>` : `<span class="li-author muted">익명</span>`;
+          // 0인 값은 흐리게 → 반응이 있는 숫자만 눈에 띄게
+          const cnt = (cls, label, ic, v) => `<span class="${cls}${v ? "" : " is-zero"}" title="${label} ${v}">${icon(ic, 13)}${v}</span>`;
           const counts =
-            `<span class="lc-like" title="좋아요">${icon("heart-fill", 13)}${l}</span>` +
-            `<span class="lc-coffee" title="커피">${icon("coffee-fill", 13)}${f}</span>` +
-            `<span class="lc-pos" title="해보자">${icon("thumbs-up-fill", 13)}${p}</span>` +
-            `<span class="lc-neg" title="아쉬워">${icon("thumbs-down-fill", 13)}${n}</span>` +
-            `<span class="lc-cmt" title="댓글">${icon("chat-circle", 13)}${c}</span>`;
+            cnt("lc-like", "좋아요", "heart-fill", l) +
+            cnt("lc-coffee", "커피", "coffee-fill", f) +
+            cnt("lc-pos", "해보자", "thumbs-up-fill", p) +
+            cnt("lc-neg", "아쉬워", "thumbs-down-fill", n) +
+            cnt("lc-cmt", "댓글", "chat-circle", c);
           const badges =
             (pk ? `<span class="li-pick" title="팀장 Pick">${icon("crown", 12)}</span>` : "") +
             (sel ? `<span class="li-sel">${icon("star-fill", 11)}선정</span>` : "") +
@@ -1403,7 +1527,7 @@ $("#me-chip").onclick = openNameModal;
 $("#list-btn").onclick = openList;
 $("#list-close").onclick = () => { $("#list-modal").hidden = true; };
 $("#fab").onclick = openCompose;
-$("#card-close").onclick = () => { $("#card-modal").hidden = true; state.openId = null; };
+$("#card-close").onclick = () => closeModal($("#card-modal"));
 $("#c-cancel").onclick = () => { state.editId = null; $("#compose-modal").hidden = true; };
 $("#c-save").onclick = saveIdea;
 $("#archive-btn").onclick = openArchive;
@@ -1450,10 +1574,33 @@ $("#comment-form").addEventListener("submit", async (e) => {
   const inp = $("#comment-input");
   if (inp) onEnterSubmit(inp, () => $("#comment-form").requestSubmit());
 })();
-// 스크림 클릭으로 닫기
+// 모달 닫기 공통 — 카드는 열린 상태 초기화(닫힌 카드 댓글을 계속 불러오지 않게) + 포커스 복귀,
+// 작성 중인 아이디어는 실수로 날아가지 않게 확인
+function closeModal(scrim) {
+  if (!scrim || scrim.hidden) return;
+  if (scrim.id === "compose-modal") {
+    // 처음 연 상태(새 글=빈칸, 수정=원래 글)에서 바뀐 게 있을 때만 확인
+    const o = state.composeOrig || { title: "", body: "" };
+    const dirty = $("#c-title").value.trim() !== o.title.trim() || $("#c-body").value.trim() !== o.body.trim();
+    if (dirty && !confirm("작성 중인 내용이 사라져요. 닫을까요?")) return;
+    state.editId = null;
+  }
+  scrim.hidden = true;
+  if (scrim.id === "card-modal") {
+    state.openId = null;
+    const o = state.cardOpener; state.cardOpener = null;
+    if (o && document.contains(o)) o.focus({ preventScroll: true });
+  }
+}
+// 스크림 클릭 / Esc 로 닫기 (이름 입력은 필수라 제외)
 document.querySelectorAll(".modal-scrim").forEach((scrim) => {
-  if (scrim.id === "name-modal") return; // 이름은 필수라 닫기 제외
-  scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) scrim.hidden = true; });
+  if (scrim.id === "name-modal") return;
+  scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) closeModal(scrim); });
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return; // 댓글 수정/답글의 Esc 는 그쪽이 먼저 처리
+  const open = [...document.querySelectorAll(".modal-scrim")].reverse().find((s) => !s.hidden && s.id !== "name-modal");
+  if (open) { e.preventDefault(); closeModal(open); }
 });
 
 // ---------- 실시간 동기화 (Realtime + 폴링 폴백) ----------

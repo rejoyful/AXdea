@@ -4,7 +4,7 @@
     {
       "name": "axdea",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "/Users/dip/Documents/AXdea/apps/web", "run", "dev"],
+      "runtimeArgs": ["--prefix", "apps/web", "run", "dev"],
       "port": 5114
     }
   ]
