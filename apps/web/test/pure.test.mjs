@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { createHash } from "node:crypto";
-import { isRevealer, sha256HexSync, pickAvatar, stepBody, resolveWall, resolveWallRegion, resolveCollision, layoutRegions } from "../public/js/pure.js";
+import { initialPosition, isRevealer, sha256HexSync, pickAvatar, stepBody, resolveWall, resolveWallRegion, resolveCollision, layoutRegions } from "../public/js/pure.js";
 
 // 순수 SHA-256 폴백이 표준 SHA-256과 동일한지 (ASCII·유니코드·빈문자·긴문자)
 for (const s of ["", "a", "axdea2026", "pcy2026!", "lhw2026!", "한글코드!@#", "x".repeat(100)]) {
@@ -64,5 +64,15 @@ assert.ok(B.x - A.x >= 20, "separated to >= sum of radii-ish");
 // 충돌: 안 겹치면 그대로
 const pair = resolveCollision({ x: 0, y: 0, vx: 1, vy: 1, r: 20 }, { x: 100, y: 0, vx: 0, vy: 0, r: 20 });
 assert.deepEqual(pair[0], { x: 0, y: 0, vx: 1, vy: 1, r: 20 });
+
+for (const [w, h, r] of [[1280, 616, 44], [360, 548, 32]]) {
+  for (const count of [1, 5, 8]) {
+    const positions = Array.from({ length: count }, (_, i) => initialPosition(i, count, w, h, r));
+    positions.forEach(({ x, y }, i) => {
+      assert.ok(x >= r && x <= w - r && y >= r && y <= h - r);
+      for (const other of positions.slice(i + 1)) assert.ok(Math.hypot(x - other.x, y - other.y) >= 2 * r);
+    });
+  }
+}
 
 console.log("PASS pure.test");

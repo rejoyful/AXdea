@@ -21,7 +21,7 @@ export const ADMIN_CODE_HASHES = {
   "김인성": "2cb4c57c545815f3e447294ee771f0f7513c3aae5275bb1dc8c7e436e9a72de3",
 };
 
-// hue = 각 카테고리의 네온 컬러(플래그/링). 네온 스펙트럼에 고르게 분포
+// hue = 각 카테고리의 구분 색상
 export const CATEGORIES = [
   { key: "service",  label: "서비스개선", hue: 190 }, // 시안
   { key: "feature",  label: "신규기능",   hue: 275 }, // 퍼플
@@ -31,11 +31,11 @@ export const CATEGORIES = [
   { key: "etc",      label: "기타",       hue: 220 }, // 블루
 ];
 
-// 네온 팔레트 (작성 시 오브제 내부 컬러 선택)
-export const COLORS = ["#22e3ff", "#5bff9d", "#ffe45e", "#ff9d3d", "#ff3d9a", "#c07bff", "#5b8cff", "#ff77d4"];
+// 새 아이디어 색상
+export const COLORS = ["#6ad6e7", "#5dd9a2", "#f9d264", "#ffa068", "#fa827d", "#baa0ee", "#86b4fc", "#f5a1c5"];
 
-// 분할 비교 패널별 네온 LED 색상 (라운드마다 다른 색으로 구분)
-export const PANEL_COLORS = ["#4dff92", "#22e3ff", "#ff5db1", "#ffd24d"]; // 그린·시안·핑크·옐로우
+// 분할 비교 패널 구분 색상 (라운드마다 다른 색으로 구분)
+export const PANEL_COLORS = ["#34bc83", "#5299d6", "#da7693", "#dfa22e"]; // 그린·시안·핑크·옐로우
 
 // 원을 잘 채우는 스타일만 (thumbs·open-peeps 등 여백 많은 건 제외)
 export const AVATAR_STYLES = ["fun-emoji", "bottts", "adventurer", "big-smile", "lorelei", "notionists", "micah", "personas"];

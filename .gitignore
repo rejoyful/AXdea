@@ -4,3 +4,6 @@ node_modules/
 .env.*
 !.env.example
 .next/
+
+# macOS metadata on external volumes
+._*

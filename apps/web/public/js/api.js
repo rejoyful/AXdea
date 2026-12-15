@@ -9,7 +9,7 @@ async function req(method, path, body) {
   if (!res.ok) {
     let msg = `${res.status}`;
     try { const j = await res.json(); if (j && j.error) msg = j.error; } catch (e) { /* ignore */ }
-    throw new Error(`API ${method} ${path}: ${msg}`);
+    throw Object.assign(new Error(msg), { status: res.status });
   }
   const txt = await res.text();
   return txt ? JSON.parse(txt) : null;
@@ -19,12 +19,12 @@ const enc = encodeURIComponent;
 export const api = {
   health: () => req("GET", "/health"),
   getState: (k) => req("GET", `/state/${enc(k)}`),
-  putState: (k, value) => req("PUT", `/state/${enc(k)}`, { value }),
+  setRound: (value, mode, expectedActive) => req("PUT", "/state/active_round", { value, mode, expectedActive }),
   rounds: () => req("GET", "/rounds"),
   renameRound: (from, to) => req("POST", "/rounds/rename", { from, to }),
   deleteRound: (round) => req("POST", "/rounds/delete", { round }),
   ideasByRound: (round) => req("GET", `/ideas?round=${enc(round)}`),
-  ideasByRounds: (rounds) => req("GET", `/ideas?rounds=${enc(rounds.join(","))}`),
+  ideasByRounds: (rounds) => req("GET", `/ideas?${rounds.map((r) => "compare=" + enc(r)).join("&")}`),
   allIdeas: () => req("GET", "/ideas"),
   addIdea: (fields) => req("POST", "/ideas", fields),
   updateIdea: (id, fields) => req("PATCH", `/ideas/${id}`, fields),

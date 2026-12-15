@@ -1,11 +1,12 @@
 // ===== AXdea — 앱 로직 =====
 import { CATEGORIES, COLORS, PANEL_COLORS, ACCESS_CODE_HASH, ADMIN_CODE_HASHES, TEAM_LEAD_NAME } from "./config.js";
+import { showRoundDialog } from "./round-dialog.js";
 import { api } from "./api.js";
 import { icon } from "./icons.js";
-import { isRevealer, sha256HexSync, pickAvatar, stepBody, resolveWall, resolveWallRegion, resolveCollision, layoutRegions } from "./pure.js";
+import { initialPosition, isRevealer, sha256HexSync, pickAvatar, stepBody, resolveWall, resolveWallRegion, resolveCollision, layoutRegions } from "./pure.js";
 
 const $ = (s) => document.querySelector(s);
-const TOP_INSET = 92; // 전광판 아래로만 아이디어가 돌아다니도록 상단 여백(스테이지 기준)
+const TOP_INSET = 24;
 const REDUCED_MOTION = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const catOf = (key) => CATEGORIES.find((c) => c.key === key) || CATEGORIES[CATEGORIES.length - 1];
 // scale로 인물이 원 안을 꽉 채우게(비어보이는 아바타 개선)
@@ -20,7 +21,7 @@ const state = {
   reveal: false,
   ideas: [],          // 서버/데모의 아이디어 행
   bodies: new Map(),  // id -> { x,y,vx,vy,r, el, dragging }
-  filter: null,       // 카테고리 key or null
+  paused: REDUCED_MOTION || localStorage.getItem("axdea_paused") === "1",
   openId: null,       // 열린 카드의 idea id
   editId: null,       // 수정 중인 idea id (null이면 신규 작성)
   compose: { category: "etc", color: COLORS[0] },
@@ -71,18 +72,13 @@ async function detectRounds() {
   catch (e) { console.warn("[AXdea] API 연결 실패 → 데모 모드로 전환", e); DEMO = true; demoIdeas = seedDemo(); return true; }
 }
 async function loadActiveRound() {
-  if (DEMO) return "lab-day";
+  if (DEMO) return state.activeRound;
   const r = await api.getState("active_round");
   return (r && r.value) || "lab-day";
 }
-async function setActiveRoundDB(name) {
-  if (DEMO) return true;
-  try { await api.putState("active_round", name); return true; }
-  catch (e) { console.error(e); alert("라운드 전환 실패: " + e.message); return false; }
-}
 // 라운드 목록 + 아이디어 수 (최신 활동 순)
 async function loadRounds() {
-  const counts = {}, last = {};
+  const counts = Object.create(null), last = Object.create(null);
   if (DEMO) {
     demoIdeas.forEach((i) => { const r = i.round || "lab-day"; counts[r] = (counts[r] || 0) + 1; if (!last[r] || i.created_at > last[r]) last[r] = i.created_at; });
   } else {
@@ -91,7 +87,7 @@ async function loadRounds() {
   }
   if (!(state.activeRound in counts)) { counts[state.activeRound] = 0; last[state.activeRound] = last[state.activeRound] || ""; }
   return Object.keys(counts).map((r) => ({ round: r, count: counts[r], last: last[r] || "" }))
-    .sort((a, b) => String(b.last || "").localeCompare(String(a.last || "")));
+    .sort((a, b) => Number(b.round === state.activeRound) - Number(a.round === state.activeRound) || String(b.last).localeCompare(String(a.last)));
 }
 async function addIdea(fields) {
   const av = pickAvatar(`${fields.author}-${Date.now()}-${Math.random()}`);
@@ -99,7 +95,11 @@ async function addIdea(fields) {
   if (state.roundsEnabled) row.round = state.activeRound;
   if (DEMO) { const full = { id: uid(), created_at: new Date().toISOString(), status: "open", ...row }; demoIdeas.push(full); return full; }
   try { return await api.addIdea(row); }
-  catch (e) { console.error(e); alert("저장 실패: " + e.message); return null; }
+  catch (e) {
+    if (e.status === 409) await pollActiveRound().catch(console.warn);
+    alert("저장 실패: " + e.message);
+    return null;
+  }
 }
 async function loadComments(ideaId) {
   if (DEMO) return demoComments.filter((c) => c.idea_id === ideaId);
@@ -183,17 +183,28 @@ function seedDemo() {
     mk("상세페이지 자동 요약 봇", "상품 상세를 AI가 3줄로 요약해 상단에 노출하면 어떨까요?", "ai", COLORS[3], "김하나", 3600e3),
     mk("주간 리듬 회고 자동화", "rhythm 데이터를 매주 금요일 자동 정리해 슬랙으로.", "auto", COLORS[1], "이든", 7200e3),
     mk("경쟁 서비스 온보딩 비교", "toss/twenty 온보딩 플로우를 뜯어보고 정리해봐요.", "research", COLORS[2], "박찬영", 1200e3),
-    mk("아이디어 놀이터(이거!)", "지금 보고 있는 이 화면이 바로 그 실험입니다 🎈", "feature", COLORS[4], "박찬영", 60e3),
+    mk("아이디어 놀이터(이거!)", "지금 보고 있는 이 화면이 바로 그 실험입니다.", "feature", COLORS[4], "박찬영", 60e3),
   ];
 }
 
-// ---------- 헤더/필터/테마 ----------
-// 카테고리 필터바는 제거됨 — 카테고리는 캐릭터의 네온 '플래그'로만 구분
-function renderFilters() {}
-function applyFilter() {}
+// ---------- 헤더와 캔버스 도구 ----------
+function updateMotion() {
+  const btn = $("#motion-btn");
+  const label = state.paused ? "움직임 재생" : "움직임 멈추기";
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
+  btn.innerHTML = icon(state.paused ? "play" : "pause", 18);
+  document.documentElement.classList.toggle("paused", state.paused);
+}
+$("#motion-btn").onclick = () => {
+  state.paused = !state.paused;
+  localStorage.setItem("axdea_paused", state.paused ? "1" : "0");
+  updateMotion();
+};
 function renderMe() {
   const chip = $("#me-chip");
-  chip.textContent = state.me ? (state.reveal ? `${state.me} · 전체열람` : state.me) : "이름 설정";
+  chip.innerHTML = `<span class="initial">${esc(state.me.slice(0, 1))}</span><span class="me-name">${esc(state.me)}</span>${state.reveal ? '<span class="me-role">관리자</span>' : ""}`;
+  chip.setAttribute("aria-label", (state.me || "이름") + " · 입장 정보 변경");
   chip.classList.toggle("reveal", state.reveal);
   const nr = $("#new-round-btn");
   if (nr) nr.hidden = !(state.me && state.roundsEnabled); // 모든 사용자가 새 라운드 시작 가능
@@ -205,18 +216,20 @@ function setupIcons() {
   set("#split-btn .nb-ico", "columns", 18);
   set("#list-btn .nb-ico", "list", 18);
   set("#new-round-btn .nb-ico", "plus", 18);
-  const fab = $("#fab"); if (fab) fab.innerHTML = icon("plus", 28);
-  ["#card-close", "#list-close", "#archive-close", "#split-close", "#promote-close"].forEach((s) => set(s, "x", 20));
+  $("#fab").innerHTML = icon("plus", 18) + "아이디어 쓰기";
+  $("#archive-new").innerHTML = icon("plus", 17) + "새 라운드";
+  ["#name-close", "#card-close", "#list-close", "#archive-close", "#split-close", "#promote-close"].forEach((s) => set(s, "x", 20));
   const mqr = $("#mq-return"); if (mqr) mqr.innerHTML = `${icon("arrow-left", 15)}<span>현재 라운드로</span>`;
 }
 function updateThemeIcon() {
   const btn = $("#theme-btn"); if (!btn) return;
   const dark = document.documentElement.getAttribute("data-theme") !== "light";
   const ic = btn.querySelector(".nb-ico"); if (ic) ic.innerHTML = icon(dark ? "sun" : "moon", 18);
-  const lbl = btn.querySelector(".nb-label"); if (lbl) lbl.textContent = dark ? "라이트" : "다크";
+  btn.title = dark ? "라이트 모드로 전환" : "다크 모드로 전환";
+  btn.setAttribute("aria-label", btn.title);
 }
 function initTheme() {
-  const saved = localStorage.getItem("axdea_theme") || "dark"; // 기본 다크(네온)
+  const saved = localStorage.getItem("axdea_theme") || "light";
   document.documentElement.setAttribute("data-theme", saved);
   updateThemeIcon();
   $("#theme-btn").onclick = () => {
@@ -232,6 +245,7 @@ function openNameModal() {
   $("#name-input").value = state.me || "";
   $("#code-input").value = "";
   const err = $("#name-err"); if (err) err.hidden = true;
+  $("#name-close").hidden = !state.me;
   $("#name-modal").hidden = false;
   setTimeout(() => $("#name-input").focus(), 50);
 }
@@ -281,7 +295,7 @@ async function saveName() {
 
 // ---------- 캔버스 & 물리 ----------
 const stage = $("#stage");
-const R = () => (window.innerWidth <= 520 ? 34 : 42);
+const R = () => (window.innerWidth <= 520 ? 32 : 44);
 // 스테이지가 아직 레이아웃 전이라 0으로 잡히면 뷰포트 기준으로 대체(오브제가 좌상단에 뭉치는 것 방지)
 const stageSize = () => ({
   W: stage.clientWidth || window.innerWidth || 1280,
@@ -290,22 +304,25 @@ const stageSize = () => ({
 
 function makeChar(idea) {
   const el = document.createElement("div");
-  el.className = "char pop";
+  el.className = "char";
   el.dataset.id = idea.id;
   el.style.setProperty("--cat-hue", catOf(idea.category).hue);
   el.innerHTML = `
-    <div class="char-halo"><i></i></div>
-    <div class="char-ball" style="--ball:${idea.color}"><img alt="" src="${avatarUrl(idea.avatar_style, idea.avatar_seed)}" /></div>
+    <div class="char-halo"></div>
+    <div class="char-ball"><img alt="" src="${esc(avatarUrl(idea.avatar_style, idea.avatar_seed))}" /></div>
     <div class="char-info">
-      <span class="ci-cat" style="--cat-hue:${catOf(idea.category).hue}">${catOf(idea.category).label}</span>
+      <strong class="ci-title">${esc(idea.title)}</strong>
+      <span class="ci-stats"><span class="ci-cat" style="--cat-hue:${catOf(idea.category).hue}">${catOf(idea.category).label}</span>
       <span class="ci-count ci-like" hidden></span>
       <span class="ci-count ci-coffee" hidden></span>
-      <span class="ci-count ci-cmt" hidden></span>
+      <span class="ci-count ci-cmt" hidden></span></span>
     </div>`;
-  // 오브제마다 랜덤 idle 애니메이션 부여 (공에만)
   const ball = el.querySelector(".char-ball");
-  const ANIMS = ["anim-spin", "anim-wobble", "anim-pulse", "anim-float", "anim-jelly", "anim-sway", "anim-heartbeat", "anim-swing"];
-  ball.classList.add(ANIMS[Math.floor(Math.random() * ANIMS.length)]);
+  ball.style.setProperty("--ball", idea.color);
+  ball.querySelector("img").onerror = (e) => {
+    e.target.onerror = null;
+    e.target.src = "/icon.svg";
+  };
   ball.style.animationDelay = (-Math.random() * 4).toFixed(2) + "s";
   // 키보드로도 열 수 있게(Tab 이동 · Enter/Space 열기) + 화면낭독기용 이름
   el.tabIndex = 0;
@@ -317,11 +334,11 @@ function makeChar(idea) {
 
   const { W, H } = stageSize();
   const r = R();
+  const pos = initialPosition(state.bodies.size, state.ideas.length, W, H, r);
   const body = {
-    x: r + Math.random() * Math.max(1, W - 2 * r),
-    y: TOP_INSET + r + Math.random() * Math.max(1, H - TOP_INSET - 2 * r),
-    vx: (Math.random() - 0.5) * 2.4,
-    vy: (Math.random() - 0.5) * 2.4,
+    ...pos,
+    vx: (Math.random() - .5) * .88,
+    vy: (Math.random() - .5) * .88,
     r, baseR: r, scale: 1, el, dragging: false,
     panel: "all", hidden: false, region: { x0: 0, y0: TOP_INSET, x1: W, y1: H },
   };
@@ -360,6 +377,8 @@ function updateCharVisual(id) {
   const idea = state.ideas.find((i) => i.id === id);
   if (!b || !idea) return;
   b.el.style.setProperty("--cat-hue", catOf(idea.category).hue);
+  b.el.querySelector(".ci-title").textContent = idea.title;
+  b.el.setAttribute("aria-label", `${idea.title} · ${catOf(idea.category).label}`);
   const ball = b.el.querySelector(".char-ball");
   if (ball) ball.style.setProperty("--ball", idea.color);
   const cat = b.el.querySelector(".ci-cat");
@@ -371,10 +390,10 @@ function updateCharCounts(id) {
   const b = state.bodies.get(id);
   if (!b) return;
   const l = state.likeCounts[id] || 0, c = state.commentCounts[id] || 0;
-  // 좋아요가 많을수록 캐릭터가 커진다 (최대 약 2.3배)
-  b.scale = 1 + Math.min(l * 0.07, 1.3);
+  // 인기가 높아져도 이름표가 작은 화면을 가리지 않게 크기를 제한한다.
+  b.scale = 1 + Math.min(l * 0.045, window.innerWidth <= 520 ? 0.22 : 0.48);
   b.r = b.baseR * b.scale;
-  // 좋아요 인챈트 궤도 — 좋아요가 쌓일수록 엇갈려 도는 색색의 광선이 늘고 빨라진다
+  // 좋아요 수에 따른 궤도
   let tier = 0;
   if (l >= 9) tier = 3; else if (l >= 5) tier = 2; else if (l >= 2) tier = 1;
   b.el.classList.toggle("enchanted", tier >= 1);
@@ -388,7 +407,9 @@ function updateCharCounts(id) {
   if (cmt) { if (c > 0) { cmt.innerHTML = `${icon("chat-circle", 12)}${c}`; cmt.hidden = false; } else cmt.hidden = true; }
   // 이름표(카테고리+숫자) 절반 폭 — 화면 가장자리에서 이름표가 잘리지 않게 이동 범위 계산에 씀
   const info = b.el.querySelector(".char-info");
-  b.labelHalf = info ? (info.offsetWidth / 2) * b.scale : 0;
+  b.el.style.setProperty("--unscale", 1 / b.scale);
+  b.labelHalf = info.offsetWidth / 2;
+  b.labelBottom = Math.max(16, info.offsetHeight - 3);
 }
 async function refreshCounts() {
   const { cc, pc, nc, fc, lc, mine } = await loadCounts();
@@ -408,13 +429,14 @@ function renderSocial(id) {
   if (!box) return;
   const idea = state.ideas.find((i) => i.id === id);
   const liked = state.myLikes.has(id), picked = isPicked(idea);
-  const isLead = state.me === TEAM_LEAD_NAME; // 팀장 Pick은 팀장 본인만
+  const isLead = !readonly() && state.me === TEAM_LEAD_NAME; // 팀장 Pick은 팀장 본인만
   const l = state.likeCounts[id] || 0, c = state.commentCounts[id] || 0;
   box.innerHTML =
     `<button class="like-btn${liked ? " on" : ""}" id="like-btn" title="좋아요">${icon(liked ? "heart-fill" : "heart", 17)}<b>${l}</b> 좋아요</button>` +
     (isLead ? `<button class="pick-btn${picked ? " on" : ""}" id="pick-btn" title="팀장 Pick — 메달 부여">${icon("crown", 17)} 팀장 Pick</button>` : "") +
     `<span class="cmt-count" aria-label="댓글 ${c}개">${icon("chat-circle", 17)}<b>${c}</b> 댓글</span>`;
-  document.getElementById("like-btn").onclick = () => toggleLike(id);
+  $("#like-btn").disabled = readonly();
+  $("#like-btn").onclick = () => toggleLike(id);
   if (isLead) document.getElementById("pick-btn").onclick = () => { togglePick(id); bumpBtn("pick-btn"); };
 }
 // 좋아요: 1인 1회 토글 — 누르면 반응, 다시 누르면 취소.
@@ -457,21 +479,26 @@ function rerenderAuthors() {
 // 이름표(카테고리·숫자)는 공보다 넓다 → 가로는 이름표 절반 폭, 세로는 아래 이름표/위 작성자표 높이만큼 안쪽에 머물게
 function keepLabelIn(b) {
   const rg = b.region, s = b.scale || 1;
-  const hw = Math.max(b.r, b.labelHalf || 0);
+  const hw = Math.max(b.r + 6, (b.labelHalf || 0) + 4, b.hasAuthor ? 55 * s : 0);
   if (rg.x1 - rg.x0 > 2 * hw) {
     if (b.x < rg.x0 + hw) { b.x = rg.x0 + hw; b.vx = Math.abs(b.vx); }
     else if (b.x > rg.x1 - hw) { b.x = rg.x1 - hw; b.vx = -Math.abs(b.vx); }
   }
   const top = b.r + (b.hasAuthor ? 20 * s : 0);
-  const bottom = b.r + 16 * s;
+  const bottom = b.r + b.labelBottom;
   if (rg.y1 - rg.y0 > top + bottom) {
     if (b.y < rg.y0 + top) { b.y = rg.y0 + top; b.vy = Math.abs(b.vy); }
     else if (b.y > rg.y1 - bottom) { b.y = rg.y1 - bottom; b.vy = -Math.abs(b.vy); }
   }
 }
 
+function placeBody(b) {
+  if (!b.dragging) keepLabelIn(b);
+  b.el.style.transform = `translate(${b.x}px, ${b.y}px) scale(${b.scale})`;
+}
+
 function loop() {
-  try { loopBody(); } catch (e) { if (!loop._warned) { console.error("[loop]", e); loop._warned = true; } }
+  try { if (!document.querySelector(".modal-scrim:not([hidden]), #round-dialog[open]")) loopBody(); } catch (e) { if (!loop._warned) { console.error("[loop]", e); loop._warned = true; } }
   requestAnimationFrame(loop);
 }
 function loopBody() {
@@ -480,7 +507,7 @@ function loopBody() {
   // 이동 + (자기 영역의) 벽
   for (const id of ids) {
     const b = state.bodies.get(id);
-    if (b.hidden || b.dragging || b.held) continue; // 마우스를 올렸거나 포커스된 캐릭터는 멈춰서 누르기 쉽게
+    if (state.paused || b.hidden || b.dragging || b.held) continue; // 마우스를 올렸거나 포커스된 캐릭터는 멈춰서 누르기 쉽게
     let nb = stepBody(b, REDUCED_MOTION ? 0.35 : 1); // 움직임 줄이기 설정이면 천천히
     nb = resolveWallRegion(nb, b.region, 0.9);
     // 마찰 + 최소 속도(완전 정지 방지)
@@ -490,14 +517,15 @@ function loopBody() {
     Object.assign(b, nb);
   }
   // 충돌은 같은 패널(영역) 안에서만
-  const groups = {};
-  for (const id of ids) { const b = state.bodies.get(id); if (b.hidden) continue; (groups[b.panel] = groups[b.panel] || []).push(id); }
+  const groups = Object.create(null);
+  const gap = stage.classList.contains("with-titles") ? 88 : 6;
+  for (const id of ids) { const b = state.bodies.get(id); if (state.paused || b.hidden) continue; (groups[b.panel] = groups[b.panel] || []).push(id); }
   for (const g in groups) {
     const arr = groups[g];
     for (let i = 0; i < arr.length; i++) {
       for (let j = i + 1; j < arr.length; j++) {
         const a = state.bodies.get(arr[i]), c = state.bodies.get(arr[j]);
-        const [na, nc] = resolveCollision(a, c);
+        const [na, nc] = resolveCollision(a, c, gap);
         if (!a.dragging && !a.held) Object.assign(a, na);
         if (!c.dragging && !c.held) Object.assign(c, nc);
       }
@@ -506,10 +534,9 @@ function loopBody() {
   for (const id of ids) {
     const b = state.bodies.get(id);
     if (b.hidden) continue;
-    if (!b.dragging) keepLabelIn(b);
-    b.el.style.transform = `translate(${b.x}px, ${b.y}px) scale(${b.scale})`;
+    placeBody(b);
   }
-  if (!effectiveSplit()) updateCats(W, H);
+  if (!state.paused && !effectiveSplit()) updateCats(W, H);
 }
 
 // ---------- 라운드(주제) 분할 비교 ----------
@@ -529,18 +556,27 @@ function renderPanels(regions) {
     const color = PANEL_COLORS[i % PANEL_COLORS.length];
     const count = state.ideas.filter((x) => (x.round || "lab-day") === rnd).length;
     return `<div class="panel round-panel" style="left:${rg.x0}px;top:${rg.y0}px;width:${rg.x1 - rg.x0}px;height:${rg.y1 - rg.y0}px;--led:${color}">
-      <div class="panel-head"><i class="ph-led"></i><span class="ph-name">${esc((rnd || "").toUpperCase())}</span><span class="panel-count">${count}</span></div>
+      <div class="panel-head"><i class="ph-led"></i><span class="ph-name">${esc(rnd)}</span><span class="panel-count">${count}</span></div>
     </div>`;
   }).join("");
 }
 // 현재 뷰(통합/분할)에 맞게 각 캐릭터의 영역 배정 + 위치 클램프
-function relayout() {
+function relayout(reposition = false) {
+  updateRoundUI();
   const { W, H } = stageSize();
   const regions = computeRegions();
   const split = !!regions;
+  const titles = !split && W >= 760 && H >= 390 && W * H >= state.ideas.length * 60000;
+  const changed = titles !== stage.classList.contains("with-titles");
+  stage.classList.toggle("with-titles", titles);
+  let index = 0;
   state.bodies.forEach((b, id) => {
     const idea = state.ideas.find((i) => i.id === id);
     const rnd = idea ? (idea.round || "lab-day") : null;
+    if (changed || b.baseR !== R()) {
+      b.baseR = R();
+      updateCharCounts(id);
+    }
     if (split && rnd && regions[rnd]) {
       const rg = regions[rnd];
       b.hidden = false; b.panel = rnd; b.region = { x0: rg.x0, y0: rg.y0 + 46, x1: rg.x1, y1: rg.y1 };
@@ -551,19 +587,33 @@ function relayout() {
     }
     b.el.style.display = b.hidden ? "none" : "";
     if (!b.hidden) {
+      if (reposition && !split) Object.assign(b, initialPosition(index++, state.bodies.size, W, H, b.r));
       b.x = Math.min(Math.max(b.x, b.region.x0 + b.r), b.region.x1 - b.r);
       b.y = Math.min(Math.max(b.y, b.region.y0 + b.r), b.region.y1 - b.r);
+      placeBody(b);
     }
   });
   renderPanels(regions);
   const catsEl = $("#cats");
   if (catsEl) catsEl.style.display = split ? "none" : "";
-  $("#marquee").hidden = !state.roundsEnabled || split;
-  $("#fab").style.display = readonly() ? "none" : "";
+  if (reposition && state.cats) {
+    state.cats.forEach((cat, i) => {
+      cat.x = W * (i + 1) / (state.cats.length + 1);
+      cat.y = H - 44;
+      placeCat(cat);
+    });
+  }
   const splitBtn = $("#split-btn");
   if (splitBtn) splitBtn.classList.toggle("on", split);
 }
 function saveSplitPref() { localStorage.setItem("axdea_split", JSON.stringify({ mode: state.splitMode, rounds: state.splitRounds })); }
+async function validateSplit() {
+  if (!state.splitMode) return;
+  const names = new Set((await loadRounds()).map((r) => r.round));
+  state.splitRounds = state.splitRounds.filter((name) => names.has(name));
+  state.splitMode = state.splitRounds.length >= 2;
+  saveSplitPref();
+}
 async function openSplit() {
   if (!state.roundsEnabled) { alert("아카이브(라운드) 기능을 먼저 켜야 분할 비교가 가능합니다."); return; }
   const box = $("#split-cats");
@@ -573,7 +623,7 @@ async function openSplit() {
   const rounds = await loadRounds();
   const names = rounds.map((r) => r.round);
   if (names.length < 2) {
-    box.innerHTML = `<p class="fineprint" style="margin:0">아직 라운드(주제)가 하나뿐이에요. 🗂 아카이브에서 <b>＋새 라운드 시작</b>으로 주제를 더 만들면 여러 주제를 나란히 비교할 수 있어요.</p>`;
+    box.innerHTML = `<p class="fineprint" style="margin:0">아이디어가 있는 라운드가 2개 이상이면 비교할 수 있어요.</p>`;
     $("#split-hint").textContent = "";
     $("#split-apply").disabled = true;
     $("#split-modal").hidden = false;
@@ -675,6 +725,7 @@ function initCats() {
     el.style.setProperty("--fur-d", t.furD);
     el.innerHTML = catSVG() + `<div class="cat-name">${t.name}</div>`;
     cont.appendChild(el);
+    placeCat({ el, x: W * (i + 1) / (CAT_TYPES.length + 1), y: H - 44, dir: 1 });
     return { el, type: t, x: (W * (i + 1)) / (CAT_TYPES.length + 1), y: H - 44 - Math.random() * 30,
              vx: (Math.random() < 0.5 ? -1 : 1) * (t.speed * 0.4), dir: 1, targetId: null, mode: "seek", sit: 0, sitTotal: 0, restTimer: 0 };
   });
@@ -685,10 +736,14 @@ function hopCat(cat) {
   cat.el.classList.add("pounce");
   setTimeout(() => cat.el.classList.remove("pounce"), 420);
 }
+function availableForCat(cat, b, id) {
+  if (b.dragging || b.hidden || b.hasAuthor || b.y < b.r + 52) return false;
+  return !state.cats.some((other) => other !== cat && other.targetId === id);
+}
 function nearestIdea(cat) {
   let best = null, bd = Infinity;
   state.bodies.forEach((b, id) => {
-    if (b.dragging || b.hidden) return;
+    if (!availableForCat(cat, b, id)) return;
     const d = Math.abs(b.x - cat.x) + Math.abs(b.y - cat.y) * 0.7;
     if (d < bd) { bd = d; best = id; }
   });
@@ -698,7 +753,7 @@ function pickCatTarget(cat) {
   const t = cat.type;
   if (t.target === "topLiked") {
     let best = null, bl = -1;
-    state.bodies.forEach((b, id) => { if (b.dragging || b.hidden) return; const l = state.likeCounts[id] || 0; if (l > bl) { bl = l; best = id; } });
+    state.bodies.forEach((b, id) => { if (!availableForCat(cat, b, id)) return; const l = state.likeCounts[id] || 0; if (l > bl) { bl = l; best = id; } });
     return best;
   }
   if (t.target === "roam") return Math.random() < 0.004 ? nearestIdea(cat) : null; // 대부분 배회, 가끔만 올라탐
@@ -717,7 +772,7 @@ function updateOneCat(cat, W, H) {
   const target = cat.targetId ? state.bodies.get(cat.targetId) : null;
 
   // 아이디어 위에 올라타 앉기 (함께 이동)
-  if (cat.mode === "riding" && target && !target.dragging && !target.hidden) {
+  if (cat.mode === "riding" && target && availableForCat(cat, target, cat.targetId)) {
     const topY = target.y - target.r - 14;
     cat.x += (target.x - cat.x) * 0.4;
     cat.y += (topY - cat.y) * 0.4;
@@ -732,7 +787,10 @@ function updateOneCat(cat, W, H) {
   }
   cat.el.classList.remove("sitting");
 
-  if (!target || target.dragging || target.hidden) cat.targetId = pickCatTarget(cat);
+  if (!target || !availableForCat(cat, target, cat.targetId)) {
+    cat.mode = "seek";
+    cat.targetId = pickCatTarget(cat);
+  }
   const tgt = cat.targetId ? state.bodies.get(cat.targetId) : null;
   if (tgt) {
     const dx = tgt.x - cat.x;
@@ -823,6 +881,8 @@ function attachPeek(el, id) {
 function showTip(el, id) {
   const idea = state.ideas.find((i) => i.id === id);
   if (!idea) return;
+  const title = el.querySelector(".ci-title");
+  if (title.clientWidth && title.scrollWidth <= title.clientWidth) return;
   let tip = document.getElementById("char-tip");
   if (!tip) {
     tip = document.createElement("div");
@@ -838,7 +898,7 @@ function showTip(el, id) {
   const tw = tip.offsetWidth, th = tip.offsetHeight, cx = cr.left + cr.width / 2 - sr.left;
   const x = Math.max(8, Math.min(sr.width - tw - 8, cx - tw / 2));
   let y = top - sr.top - th - 10, below = false;
-  if (y < TOP_INSET) { // 위가 좁으면(전광판에 가림) 아래 이름표 밑으로
+  if (y < TOP_INSET) { // 위가 좁으면 아래 이름표 밑으로
     const info = el.querySelector(".char-info");
     const bottom = info ? Math.max(cr.bottom, info.getBoundingClientRect().bottom) : cr.bottom;
     y = bottom - sr.top + 10; below = true;
@@ -874,12 +934,10 @@ async function openCard(id) {
   state.bodies.forEach((b) => { b.held = false; });
   // 처음 열 때만(내용 갱신으로 다시 불릴 땐 제외): 닫을 때 돌아갈 캐릭터 기억 + 키보드로 열었으면 포커스를 카드 안으로
   const fresh = $("#card-modal").hidden;
-  let kbOpen = false;
   if (fresh) {
     const opener = document.activeElement;
     const isChar = !!(opener && opener.classList && opener.classList.contains("char"));
     state.cardOpener = isChar ? opener : null;
-    kbOpen = isChar && opener.matches(":focus-visible");
   }
   state.openId = id;
   const cat = catOf(idea.category);
@@ -890,7 +948,7 @@ async function openCard(id) {
       <div class="card-meta">
         <span class="cat-tag" style="--cat-hue:${cat.hue}">${cat.label}</span>
         <span class="card-when">${timeAgo(idea.created_at)}</span>
-        ${state.reveal ? `<span class="card-author-tag">✎ ${esc(idea.author)}</span>` : ""}
+        ${state.reveal ? `<span class="card-author-tag">${esc(idea.author)}</span>` : ""}
       </div>
     </div>`;
   const rj = isRejected(idea), sel = isSelected(idea);
@@ -916,12 +974,12 @@ async function openCard(id) {
     if (isOwner) $("#edit-btn").onclick = () => openEdit(id);
     if (isOwner || state.reveal) $("#del-btn").onclick = () => removeIdea(id);
   }
-  $("#comment-form").style.display = "";
+  $("#comment-form").hidden = readonly();
   const csp = $("#comment-sent");
   if (csp) { csp.innerHTML = sentButtonsHTML(); state.cSent = null; wireSentPicker(csp, (s) => { state.cSent = s; }); }
   renderSocial(id);
   $("#card-modal").hidden = false;
-  if (kbOpen) $("#idea-card").focus({ preventScroll: true }); // 다음 Tab 이 카드 안 첫 버튼으로 가게
+  if (fresh) $("#idea-card").focus({ preventScroll: true }); // 다음 Tab 이 카드 안 첫 버튼으로 가게
   renderComments(await loadComments(id));
 }
 function sentimentBadge(s) {
@@ -947,7 +1005,7 @@ function commentNode(c, isReply) {
   const who = mine ? `<span class="c-who self">나</span>`
     : state.reveal ? `<span class="c-who">${esc(c.author)}</span>`
     : `<span class="c-who anon">익명</span>`;
-  const ctrls =
+  const ctrls = readonly() ? "" :
     (mine ? `<button class="c-act" data-act="edit" data-id="${c.id}">${icon("pencil-simple", 13)}수정</button>` : "") +
     (mine || state.reveal ? `<button class="c-act danger" data-act="del" data-id="${c.id}">${icon("trash", 13)}삭제</button>` : "") +
     (!isReply ? `<button class="c-act" data-act="reply" data-id="${c.id}">${icon("arrow-bend-down-right", 13)}답글</button>` : "");
@@ -968,7 +1026,7 @@ function renderComments(list) {
   const ci = $("#comment-input");
   if (ci) ci.placeholder = list.length ? "댓글을 남겨보세요" : "첫 댓글을 남겨보세요";
   if (!list.length) {
-    box.innerHTML = `<div class="comment-empty">${icon("chat-circle", 16)}<span>아직 댓글이 없어요. 첫 반응을 남겨보세요.</span></div>`;
+    box.innerHTML = `<div class="comment-empty">${icon("chat-circle", 16)}<span>아직 댓글이 없어요.${readonly() ? "" : " 첫 반응을 남겨보세요."}</span></div>`;
     return;
   }
   const tops = list.filter((c) => !c.parent_id);
@@ -1157,7 +1215,7 @@ async function openPromote(id) {
   box.innerHTML = `<span class="rp-loading">라운드 불러오는 중…</span>`;
   const rounds = await loadRounds();
   box.innerHTML = rounds.map((r) => {
-    const cur = r.round === (idea.round || state.activeRound);
+    const cur = r.round === state.activeRound;
     return `<button type="button" class="round-chip${cur ? " cur" : ""}" data-round="${esc(r.round)}">${esc(r.round)}<span class="rc-cnt">${r.count}</span>${cur ? `<span class="rc-cur">현재</span>` : ""}</button>`;
   }).join("");
   box.querySelectorAll(".round-chip").forEach((c) => {
@@ -1209,7 +1267,7 @@ async function applyPromote() {
 let _toastTimer = null;
 function toast(msg, action) {
   let el = $("#axdea-toast");
-  if (!el) { el = document.createElement("div"); el.id = "axdea-toast"; el.className = "toast"; document.body.appendChild(el); }
+  if (!el) { el = document.createElement("div"); el.id = "axdea-toast"; el.className = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
   el.innerHTML = `<span class="toast-msg">${esc(msg)}</span>` + (action ? `<button class="toast-act">${esc(action.label)}</button>` : "");
   if (action) el.querySelector(".toast-act").onclick = () => { el.classList.remove("show"); action.fn(); };
   el.classList.add("show");
@@ -1237,17 +1295,21 @@ function renderComposePickers() {
     sw.type = "button";
     sw.className = "swatch" + (state.compose.color === col ? " on" : "");
     sw.style.background = col;
+    sw.setAttribute("aria-label", ["하늘", "민트", "노랑", "주황", "산호", "보라", "파랑", "분홍"][COLORS.indexOf(col)]);
+    sw.setAttribute("aria-pressed", String(state.compose.color === col));
     sw.onclick = () => { state.compose.color = col; renderComposePickers(); };
     colBox.appendChild(sw);
   });
 }
 function openCompose() {
+  if (readonly()) return;
   if (!state.me) { openNameModal(); return; }
   state.editId = null;
   state.compose = { category: "etc", color: COLORS[Math.floor(Math.random() * COLORS.length)] };
   $("#c-title").value = ""; $("#c-body").value = "";
-  $("#compose-title").textContent = "새 아이디어 띄우기";
-  $("#c-save").textContent = "띄우기 🎈";
+  state.composeRound = state.activeRound;
+  $("#compose-title").textContent = "새 아이디어";
+  $("#c-save").textContent = "등록하기";
   renderComposePickers();
   setTitleError(false); updateComposeMeta();
   state.composeOrig = { title: "", body: "" };
@@ -1257,6 +1319,7 @@ function openCompose() {
 function openEdit(id) {
   const idea = state.ideas.find((i) => i.id === id);
   if (!idea) return;
+  state.composeRound = state.activeRound;
   state.editId = id;
   state.compose = { category: idea.category, color: idea.color };
   $("#c-title").value = idea.title;
@@ -1291,6 +1354,12 @@ $("#c-body").addEventListener("input", updateComposeMeta);
 async function saveIdea() {
   const title = $("#c-title").value.trim();
   if (!title) { setTitleError(true); $("#c-title").focus(); return; }
+  if (state.composeRound !== state.activeRound) {
+    if (state.editId) return toast("현재 라운드가 바뀌어 수정할 수 없어요. 내용을 복사한 뒤 라운드를 확인해 주세요.");
+    if (!confirm(`팀의 현재 라운드가 ‘${state.activeRound}’로 바뀌었어요. 이 라운드에 등록할까요?`)) return;
+    state.composeRound = state.activeRound;
+  }
+  if (readonly()) return;
   if (saveIdea.busy) return; // 저장 중 두 번 눌러 같은 아이디어가 두 개 생기는 것 방지
   saveIdea.busy = true;
   const btn = $("#c-save");
@@ -1311,10 +1380,13 @@ async function saveIdea() {
     // 신규 작성
     const row = await addIdea({ ...fields, author: state.me });
     if (!row) return;
+    if (row.round !== state.viewRound || state.bodies.has(row.id)) {
+      $("#compose-modal").hidden = true;
+      return;
+    }
     state.ideas.push(row);
     makeChar(row);
-    if (state.reveal) rerenderAuthors();
-    applyFilter();
+    rerenderAuthors();
     updateEmpty();
     relayout();
     $("#compose-modal").hidden = true;
@@ -1343,11 +1415,11 @@ function openList() {
   };
   const render = () => {
     const items = sortItems();
-    $("#list-count").textContent = `(${items.length})`;
+    $("#list-count").textContent = items.length;
     const sortBar = $("#list-sort");
     if (sortBar) {
       const opt = (k, label) => `<button class="ls-btn${state.listSort === k ? " on" : ""}" data-sort="${k}">${label}</button>`;
-      sortBar.innerHTML = `<span class="ls-label">정렬</span>${opt("likes", "좋아요순")}${opt("coffee", "커피순")}${opt("pos", "해보자순")}${opt("neg", "아쉬워순")}${opt("comments", "댓글순")}${opt("name", "이름순")}`;
+      sortBar.innerHTML = `<span class="ls-label">정렬</span>${opt("likes", "좋아요순")}${opt("coffee", "커피순")}${opt("pos", "해보자순")}${opt("neg", "아쉬워순")}${opt("comments", "댓글순")}${opt("name", "제목순")}`;
       sortBar.querySelectorAll(".ls-btn").forEach((b) => (b.onclick = () => { state.listSort = b.dataset.sort; render(); }));
     }
     const box = $("#list-items");
@@ -1375,7 +1447,7 @@ function openList() {
             </div>
             <div class="li-title">${esc(i.title)}</div>
             <div class="li-counts">${counts}</div>
-            <div class="lci-foot">${author}</div>
+            <div class="lci-foot">${author}<span>${timeAgo(i.created_at)}</span></div>
           </button>`;
         }).join("")
       : `<div class="comment-empty">아직 아이디어가 없어요.</div>`;
@@ -1385,155 +1457,199 @@ function openList() {
   };
   render();
   $("#list-modal").hidden = false;
+  $("#list-close").focus();
 }
 
 // ---------- 라운드 / 아카이브 ----------
 function updateRoundUI() {
-  const marquee = $("#marquee"), archiveBtn = $("#archive-btn"), newRoundBtn = $("#new-round-btn");
-  if (newRoundBtn) newRoundBtn.hidden = !(state.me && state.roundsEnabled);
-  if (!state.roundsEnabled) { marquee.hidden = true; archiveBtn.hidden = true; return; }
-  archiveBtn.hidden = false;
-  marquee.hidden = false;
-  const ro = readonly();
-  const label = esc((state.viewRound || "").toUpperCase());
-  const seg = Array(6).fill(label).join("&nbsp;&nbsp;◆&nbsp;&nbsp;") + "&nbsp;&nbsp;◆&nbsp;&nbsp;";
-  $("#mq-track").innerHTML = `<span>${seg}</span><span>${seg}</span>`;
-  $("#mq-board").classList.toggle("archive", ro);
-  $("#mq-label").textContent = ro ? "ARCHIVE" : "LIVE";
-  $("#mq-return").hidden = !ro;
-  $("#fab").style.display = ro ? "none" : "";
+  const split = effectiveSplit(), archived = state.viewRound !== state.activeRound;
+  $("#new-round-btn").hidden = !(state.me && state.roundsEnabled);
+  $("#archive-btn").hidden = !state.roundsEnabled;
+  $("#marquee").hidden = !state.roundsEnabled;
+  $("#mq-track").textContent = split ? `${state.splitRounds.length}개 라운드` : state.viewRound;
+  $("#mq-board").classList.toggle("archive", readonly());
+  $("#mq-label").textContent = split ? "비교" : archived ? "보관" : "현재";
+  $("#mq-return").hidden = !readonly();
+  $("#fab").hidden = readonly();
 }
+
+let boardVersion = 0;
 async function reloadBoard() {
+  const version = ++boardVersion;
+  _lastSplit = effectiveSplit();
+  hideTip();
   state.bodies.forEach((b) => b.el.remove());
   state.bodies.clear();
   state.openId = null;
-  $("#card-modal").hidden = true;
-  state.ideas = await loadIdeas();
-  state.ideas.forEach(makeChar);
-  rerenderAuthors();
-  rerenderMine();
-  applyFilter();
-  updateEmpty();
-  updateRoundUI();
+  state.ideas = [];
+  $("#card-modal").hidden = $("#list-modal").hidden = $("#empty-hint").hidden = true;
   relayout();
-  await refreshCounts();
+  $("#stage").setAttribute("aria-busy", "true");
+  $("#idea-total").textContent = "…";
+  try {
+    const ideas = await loadIdeas();
+    if (version !== boardVersion) return;
+    state.ideas = ideas;
+    state.ideas.forEach(makeChar);
+    rerenderAuthors();
+    updateEmpty();
+    relayout();
+    await refreshCounts();
+  } catch (e) {
+    if (version === boardVersion) {
+      $("#idea-total").textContent = "–";
+      toast("아이디어를 불러오지 못했어요.", { label: "다시 시도", fn: reloadBoard });
+    }
+  } finally {
+    if (version === boardVersion) $("#stage").removeAttribute("aria-busy");
+  }
 }
+
 async function openArchive() {
-  if (!state.roundsEnabled) { alert("백엔드에 연결되지 않아 아카이브 기능을 쓸 수 없습니다. 서버 실행 여부를 확인해 주세요."); return; }
-  const rounds = await loadRounds();
-  $("#archive-count").textContent = `(${rounds.length})`;
+  if (!state.me) return openNameModal();
   const box = $("#archive-items");
-  box.innerHTML = rounds.map((r) => {
-    const active = r.round === state.activeRound;
-    const viewing = r.round === state.viewRound;
-    const renameBtn = state.reveal ? `<button class="round-icon-btn round-edit" data-rename="${esc(r.round)}" title="이름 변경">${icon("pencil-simple", 15)}</button>` : "";
-    // 활성(진행 중) 라운드는 삭제 불가
-    const delBtn = state.reveal && !active ? `<button class="round-icon-btn round-del" data-del="${esc(r.round)}" title="라운드 삭제">${icon("trash", 15)}</button>` : "";
-    return `<div class="round-card${viewing ? " viewing" : ""}${active ? " live" : ""}" data-round="${esc(r.round)}" role="button" tabindex="0">
-      <div class="rc-head">
-        <span class="round-badge${active ? " live" : ""}">${active ? "진행 중" : "아카이브"}</span>
-        ${renameBtn}${delBtn}
+  $("#archive-modal").hidden = false;
+  $("#archive-close").focus();
+  $("#archive-count").textContent = "";
+  box.innerHTML = '<div class="loading" role="status" aria-label="라운드를 불러오는 중"></div>';
+  let rounds;
+  try {
+    await pollActiveRound();
+    rounds = await loadRounds();
+  } catch (e) {
+    box.innerHTML = '<p class="sub">라운드를 불러오지 못했어요.</p><button class="btn">다시 시도</button>';
+    box.querySelector("button").onclick = openArchive;
+    return;
+  }
+  $("#archive-count").textContent = rounds.length;
+  box.innerHTML = rounds.map(({ round, count }) => {
+    const active = round === state.activeRound, name = esc(round);
+    const viewing = round === state.viewRound && !effectiveSplit();
+    return `<div class="round-card${active ? " live" : ""}" data-round="${name}">
+      <button class="round-view" title="이 라운드 보기" ${viewing ? 'aria-current="true"' : ""}>
+        <span class="round-name">${name}</span>
+        <span class="round-count">아이디어 ${count}개${viewing ? " · 보는 중" : ""}</span>
+      </button>
+      <div class="round-tools">
+        ${active ? '<span class="round-badge live">현재 라운드</span>' : '<button class="round-activate">현재로 설정</button>'}
+        ${state.reveal ? `<button class="round-icon-btn round-edit" title="이름 변경" aria-label="${name} 이름 변경">${icon("pencil-simple", 17)}</button>` : ""}
+        ${state.reveal && !active ? `<button class="round-icon-btn round-del" title="삭제" aria-label="${name} 삭제">${icon("trash", 17)}</button>` : ""}
       </div>
-      <div class="round-name">${esc(r.round)}</div>
-      <div class="round-count">${icon("archive", 13)}<span>아이디어 ${r.count}</span></div>
     </div>`;
   }).join("");
-  box.querySelectorAll(".round-card").forEach((el) => {
-    const go = (e) => { if (e.target.closest(".round-icon-btn")) return; selectRound(el.dataset.round); };
-    el.onclick = go;
-    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(e); } };
+  box.querySelectorAll(".round-card").forEach((card, index) => {
+    const target = rounds[index];
+    card.querySelector(".round-view").onclick = () => selectRound(target.round);
+    for (const [selector, mode] of [[".round-activate", "activate"], [".round-edit", "rename"], [".round-del", "delete"]]) {
+      const btn = card.querySelector(selector);
+      if (btn) btn.onclick = () => editRound(mode, target, rounds);
+    }
   });
-  box.querySelectorAll(".round-edit").forEach((btn) => {
-    btn.onclick = (e) => { e.stopPropagation(); renameRound(btn.dataset.rename); };
-  });
-  box.querySelectorAll(".round-del").forEach((btn) => {
-    btn.onclick = (e) => { e.stopPropagation(); deleteRoundFn(btn.dataset.del); };
-  });
-  // '새 라운드 시작'은 상단 헤더 버튼으로 이동 (모든 사용자)
-  $("#archive-actions").innerHTML = `<p class="fineprint" style="margin:0">새 라운드는 우측 상단 <b>＋ 새 라운드</b> 버튼으로 시작해요.</p>`;
-  $("#archive-modal").hidden = false;
 }
+
 async function selectRound(name) {
   $("#archive-modal").hidden = true;
+  state.splitMode = false;
+  saveSplitPref();
   state.viewRound = name;
   await reloadBoard();
+  $("#mq-board").focus({ preventScroll: true });
 }
-async function returnToActive() {
-  state.viewRound = state.activeRound;
-  await reloadBoard();
-}
+function returnToActive() { return selectRound(state.activeRound); }
+
 async function startNewRound() {
-  const suggested = "round-" + new Date().toISOString().slice(0, 10);
-  const name = (prompt(`새 라운드 이름을 입력하세요.\n(현재 '${state.activeRound}' 라운드는 아카이브로 보관됩니다)`, suggested) || "").trim();
-  if (!name) return;
-  if (name === state.activeRound) { alert("현재 라운드와 같은 이름은 쓸 수 없어요."); return; }
-  const ok = await setActiveRoundDB(name);
-  if (!ok) return;
-  state.activeRound = name;
-  state.viewRound = name;
-  $("#archive-modal").hidden = true;
-  await reloadBoard();   // 새(빈) 라운드 보드
-  openCompose();         // 새 아이디어 등록 화면 열기
-}
-async function renameRound(oldName) {
-  const newName = (prompt(`'${oldName}' 라운드의 새 이름을 입력하세요.`, oldName) || "").trim();
-  if (!newName || newName === oldName) return;
-  const rounds = await loadRounds();
-  if (rounds.some((r) => r.round === newName)) { alert("이미 있는 라운드 이름이에요."); return; }
-  const isActive = oldName === state.activeRound;
-  // 해당 라운드의 아이디어들도 새 이름으로 이동 (백엔드가 ideas + app_state를 트랜잭션으로 처리)
-  if (DEMO) { demoIdeas.forEach((i) => { if ((i.round || "lab-day") === oldName) i.round = newName; }); }
-  else {
-    try { await api.renameRound(oldName, newName); } catch (e) { console.error(e); alert("이름 변경 실패: " + e.message); return; }
+  if (!state.me) return openNameModal();
+  try {
+    await pollActiveRound();
+    editRound("create", {}, await loadRounds());
+  } catch (e) {
+    toast("라운드를 불러올 수 없어요. 잠시 후 다시 시도해 주세요.");
   }
-  if (isActive) state.activeRound = newName;
-  if (state.viewRound === oldName) state.viewRound = newName;
-  await reloadBoard();
-  openArchive();
 }
-async function deleteRoundFn(name) {
-  if (name === state.activeRound) { alert("진행 중인 라운드는 삭제할 수 없어요.\n다른 라운드를 활성화한 뒤 삭제하세요."); return; }
-  const rounds = await loadRounds();
-  const cnt = (rounds.find((r) => r.round === name) || {}).count || 0;
-  if (!confirm(`'${name}' 라운드를 삭제할까요?\n이 라운드의 아이디어 ${cnt}개와 댓글·반응이 모두 영구 삭제됩니다.\n(되돌릴 수 없어요)`)) return;
-  if (DEMO) { demoIdeas = demoIdeas.filter((i) => (i.round || "lab-day") !== name); }
-  else {
-    try { await api.deleteRound(name); } catch (e) { console.error(e); alert("삭제 실패: " + e.message); return; }
-  }
-  if (state.viewRound === name) state.viewRound = state.activeRound;
-  await reloadBoard();
-  openArchive();
+
+function editRound(mode, target, rounds) {
+  const active = rounds.find((r) => r.round === state.activeRound);
+  const change = mode === "create" || mode === "activate";
+  if (!active || (!change && !state.reveal)) return openArchive();
+  const previous = target.round;
+  const save = async (name) => {
+    if (active.round !== state.activeRound) throw new Error("현재 라운드가 바뀌었어요. 목록을 다시 확인해 주세요.");
+    if ((mode === "rename" || mode === "create") &&
+        rounds.some((r) => r.round.toLowerCase() === name.toLowerCase())) {
+      throw new Error("이미 있는 이름이에요. 기존 라운드는 목록에서 ‘현재로 설정’을 선택하세요.");
+    }
+    if (change) {
+      if (!DEMO) await api.setRound(name, mode, active.round);
+      state.activeRound = name;
+    } else if (mode === "rename") {
+      if (DEMO) demoIdeas.forEach((i) => { if ((i.round || "lab-day") === previous) i.round = name; });
+      else await api.renameRound(previous, name);
+      if (previous === state.activeRound) state.activeRound = name;
+      if (previous === state.viewRound) state.viewRound = name;
+      state.splitRounds = state.splitRounds.map((r) => r === previous ? name : r);
+    } else if (mode === "delete") {
+      if (previous === state.activeRound) throw new Error("현재 라운드는 삭제할 수 없어요.");
+      if (DEMO) demoIdeas = demoIdeas.filter((i) => (i.round || "lab-day") !== previous);
+      else await api.deleteRound(previous);
+      if (state.viewRound === previous) state.viewRound = state.activeRound;
+      state.splitRounds = state.splitRounds.filter((r) => r !== previous);
+      if (state.splitRounds.length < 2) state.splitMode = false;
+    }
+  };
+  showRoundDialog(mode, target, active, save, async (name) => {
+    if (change) {
+      await selectRound(name);
+      toast(mode === "create" ? "새 라운드를 시작했어요." : "팀의 현재 라운드를 변경했어요.", {
+        label: "라운드 보기", fn: openArchive,
+      });
+    } else {
+      saveSplitPref();
+      await reloadBoard();
+      await openArchive();
+    }
+  });
 }
+
 async function pollActiveRound() {
-  if (DEMO || !state.roundsEnabled) return;
+  if (DEMO || !state.roundsEnabled || $("#round-dialog").open) return;
+  const previous = state.activeRound;
   const cur = await loadActiveRound();
-  if (cur !== state.activeRound) {
-    const wasViewingActive = state.viewRound === state.activeRound;
-    state.activeRound = cur;
-    if (wasViewingActive) { state.viewRound = cur; await reloadBoard(); }
-    else updateRoundUI();
-  }
+  if (cur === previous || previous !== state.activeRound || $("#round-dialog").open) return;
+  const follow = state.viewRound === previous;
+  const wasSplit = state.splitMode;
+  state.activeRound = cur;
+  if (follow) state.viewRound = cur;
+  if (wasSplit) await validateSplit();
+  if (wasSplit || follow || state.viewRound === cur) await reloadBoard();
+  else updateRoundUI();
+  toast("팀의 현재 라운드가 바뀌었어요.");
 }
 
 // ---------- 유틸 ----------
 function esc(s) { return String(s).replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m])); }
-function updateEmpty() { $("#empty-hint").style.display = state.ideas.length ? "none" : ""; }
+function updateEmpty() {
+  $("#idea-total").textContent = state.ideas.length;
+  $("#empty-hint").hidden = !!state.ideas.length || effectiveSplit();
+  $("#empty-hint h2").textContent = readonly() ? "이 라운드에 아이디어가 없어요" : "첫 아이디어를 기다리고 있어요";
+  $("#empty-hint p").textContent = readonly() ? "상단에서 다른 라운드를 열어 보세요." : "아래 ‘아이디어 쓰기’로 시작해 보세요.";
+}
 
 // ---------- 이벤트 바인딩 ----------
 $("#name-save").onclick = saveName;
+$("#name-close").onclick = () => closeModal($("#name-modal"));
 $("#name-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#code-input").focus(); } });
 $("#code-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) saveName(); });
 $("#me-chip").onclick = openNameModal;
 $("#list-btn").onclick = openList;
-$("#list-close").onclick = () => { $("#list-modal").hidden = true; };
+$("#list-close").onclick = () => closeModal($("#list-modal"));
 $("#fab").onclick = openCompose;
 $("#card-close").onclick = () => closeModal($("#card-modal"));
-$("#c-cancel").onclick = () => { state.editId = null; $("#compose-modal").hidden = true; };
+$("#c-cancel").onclick = () => closeModal($("#compose-modal"));
 $("#c-save").onclick = saveIdea;
 $("#archive-btn").onclick = openArchive;
-$("#new-round-btn").onclick = startNewRound;
+$("#new-round-btn").onclick = $("#archive-new").onclick = startNewRound;
 $("#mq-board").onclick = openArchive;
-$("#archive-close").onclick = () => { $("#archive-modal").hidden = true; };
+$("#archive-close").onclick = $("#archive-done").onclick = () => closeModal($("#archive-modal"));
 $("#mq-return").onclick = returnToActive;
 $("#split-btn").onclick = openSplit;
 $("#split-close").onclick = () => { $("#split-modal").hidden = true; };
@@ -1546,7 +1662,7 @@ window.addEventListener("resize", () => {
   _rz = setTimeout(async () => {
     const now = effectiveSplit();
     if (now !== _lastSplit) { _lastSplit = now; await reloadBoard(); }
-    else relayout();
+    else relayout(true);
   }, 150);
 });
 $("#comment-form").addEventListener("submit", async (e) => {
@@ -1578,6 +1694,7 @@ $("#comment-form").addEventListener("submit", async (e) => {
 // 작성 중인 아이디어는 실수로 날아가지 않게 확인
 function closeModal(scrim) {
   if (!scrim || scrim.hidden) return;
+
   if (scrim.id === "compose-modal") {
     // 처음 연 상태(새 글=빈칸, 수정=원래 글)에서 바뀐 게 있을 때만 확인
     const o = state.composeOrig || { title: "", body: "" };
@@ -1586,6 +1703,7 @@ function closeModal(scrim) {
     state.editId = null;
   }
   scrim.hidden = true;
+  if (scrim.id === "archive-modal") $("#archive-btn").focus();
   if (scrim.id === "card-modal") {
     state.openId = null;
     const o = state.cardOpener; state.cardOpener = null;
@@ -1598,9 +1716,22 @@ document.querySelectorAll(".modal-scrim").forEach((scrim) => {
   scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) closeModal(scrim); });
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return; // 댓글 수정/답글의 Esc 는 그쪽이 먼저 처리
-  const open = [...document.querySelectorAll(".modal-scrim")].reverse().find((s) => !s.hidden && s.id !== "name-modal");
-  if (open) { e.preventDefault(); closeModal(open); }
+  if ($("#round-dialog").open || e.defaultPrevented || e.isComposing) return;
+  const open = [...document.querySelectorAll(".modal-scrim:not([hidden])")].pop();
+  if (!open) return;
+  if (e.key === "Escape" && (open.id !== "name-modal" || state.me)) {
+    e.preventDefault();
+    closeModal(open);
+  }
+  if (e.key === "Tab") {
+    const items = [...open.querySelectorAll("button, input, textarea, [tabindex='0']")]
+      .filter((el) => !el.disabled && el.getClientRects().length);
+    const first = items[0], last = items.at(-1);
+    if (first && (!items.includes(document.activeElement) || document.activeElement === (e.shiftKey ? first : last))) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  }
 });
 
 // ---------- 실시간 동기화 (Realtime + 폴링 폴백) ----------
@@ -1630,12 +1761,16 @@ function reconcile(fresh) {
       if (state.openId === id) { $("#card-modal").hidden = true; state.openId = null; }
     }
   }
-  if (state.reveal) rerenderAuthors();
-  applyFilter();
+  rerenderAuthors();
   updateEmpty();
   relayout();
 }
-async function refreshIdeas() { if (!DEMO && !readonly()) reconcile(await loadIdeas()); }
+async function refreshIdeas() {
+  if (DEMO || readonly() || $("#stage").hasAttribute("aria-busy")) return;
+  const version = boardVersion;
+  const fresh = await loadIdeas();
+  if (version === boardVersion) reconcile(fresh);
+}
 async function refreshOpenComments() {
   if (DEMO || !state.openId) return;
   // 수정/답글 작성 중이면 폴링이 입력 폼을 지우지 않도록 건너뜀
@@ -1646,10 +1781,16 @@ async function refreshOpenComments() {
 function startSync() {
   if (DEMO) return;
   // 4초 폴링으로 새로고침 없이 반영 (백엔드는 폴링 방식)
-  setInterval(refreshIdeas, 4000);
+  setInterval(() => refreshIdeas().catch(console.warn), 4000);
   setInterval(refreshOpenComments, 4000);
   setInterval(refreshCounts, 4000);
-  setInterval(pollActiveRound, 5000);
+  setInterval(async () => {
+    const previous = state.activeRound;
+    try {
+      await pollActiveRound();
+      if (previous !== state.activeRound && !$("#archive-modal").hidden) await openArchive();
+    } catch (e) { console.warn(e); }
+  }, 5000);
 }
 
 // ---------- 부팅 ----------
@@ -1659,32 +1800,27 @@ function showDemoBanner() {
   const b = document.createElement("div");
   b.id = "demo-banner";
   b.className = "demo-banner";
-  b.innerHTML = '⚠️ <b>데모(오프라인) 모드</b> — 서버에 연결되지 않아 아래는 <b>가짜 예시</b>입니다. 실제 데이터 아님 · 변경은 저장 안 됨. &nbsp; 올바른 주소 → <b>axdea.hakjisa.kr</b>';
+  b.textContent = "오프라인 데모 · 예시 데이터이며 변경 사항은 저장되지 않아요.";
   document.body.appendChild(b);
 }
 async function boot() {
   setupIcons();
   initTheme();
-  renderFilters();
+  if (!state.me) openNameModal();
+  updateMotion();
   renderMe();
   state.roundsEnabled = await detectRounds();
   if (DEMO) showDemoBanner();
   if (state.roundsEnabled) {
     state.activeRound = await loadActiveRound();
     state.viewRound = state.activeRound;
+    await validateSplit();
   }
-  state.ideas = await loadIdeas();
-  state.ideas.forEach(makeChar);
-  rerenderAuthors();
-  rerenderMine();
-  applyFilter();
-  updateEmpty();
-  updateRoundUI();
   initCats();
-  relayout();
+  await reloadBoard();
   requestAnimationFrame(loop);
-  await refreshCounts();
   startSync();
-  if (!state.me) openNameModal();
 }
-boot();
+boot().catch(() => {
+  toast("라운드를 불러오지 못했어요.", { label: "다시 시도", fn: () => location.reload() });
+});

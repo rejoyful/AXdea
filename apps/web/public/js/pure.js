@@ -112,13 +112,27 @@ export function resolveWallRegion(b, rg, damp) {
 }
 
 // 두 원이 겹치면 부드럽게 밀어내고 약간의 반발 속도 부여
-export function resolveCollision(a, b) {
+export function resolveCollision(a, b, gap = 0) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const dist = Math.hypot(dx, dy) || 0.001;
-  const overlap = (a.r + b.r) - dist;
+  const overlap = (a.r + b.r + gap) - dist;
   if (overlap <= 0) return [a, b];
   const nx = dx / dist, ny = dy / dist, push = overlap / 2;
   const A = { ...a, x: a.x - nx * push, y: a.y - ny * push, vx: a.vx - nx * 0.5, vy: a.vy - ny * 0.5 };
   const B = { ...b, x: b.x + nx * push, y: b.y + ny * push, vx: b.vx + nx * 0.5, vy: b.vy + ny * 0.5 };
   return [A, B];
+}
+
+// 처음 불러온 아이디어를 화면 비율에 맞춰 나눠 놓는다. 마지막 줄도 가운데 정렬한다.
+export function initialPosition(index, count, width, height, radius) {
+  const cols = Math.max(1, Math.min(count, Math.round(Math.sqrt(count * width / Math.max(1, height)))));
+  const rows = Math.ceil(count / cols);
+  const row = Math.floor(index / cols), col = index % cols;
+  const n = Math.min(cols, count - row * cols);
+  const dx = width / cols, dy = height / rows;
+  const jitter = (space) => Math.max(0, Math.min(space * .18, space / 2 - radius - 38));
+  return {
+    x: width / 2 + (col + .5 - n / 2) * dx + Math.sin(index * 7.4) * jitter(dx),
+    y: (row + .5) * dy + (col % 2 ? 1 : -1) * jitter(dy) * (row % 2 ? .55 : .85),
+  };
 }
