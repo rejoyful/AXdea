@@ -28,8 +28,9 @@ const MARKUP = `
       <h2>첫 아이디어를 기다리고 있어요</h2>
       <p>아래 ‘아이디어 쓰기’로 시작해 보세요.</p>
     </div>
-    <div class="cats" id="cats" aria-hidden="true"></div>
   </main>
+
+  <div id="peek-layer" aria-hidden="true"></div>
 
   <nav class="dock" aria-label="캔버스 도구">
     <button class="navbtn" id="list-btn" title="아이디어 목록"><span class="nb-ico"></span>목록 <span id="idea-total"></span></button>

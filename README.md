@@ -51,7 +51,7 @@
 - **테마**: 헤더에서 **라이트(기본)/다크** 전환. 기존에 선택한 테마는 유지합니다.
 - **캔버스**: 화면이 넓으면 제목도 함께 표시합니다. 하단에서 움직임을 멈추거나 재생할 수 있습니다.
 - **키보드**: **Tab**으로 캐릭터 사이를 이동(제목 말풍선 표시) → **Enter**로 열기 → **Esc**로 창 닫기.
-- **고양이 5마리**(느긋이·폴짝이·새침이·응석이·부끄럼): 각자 성격대로 아이디어 위를 돌아다니는 장식.
+- **가장자리 캐릭터**는 아이디어와 도구 사이의 빈 곳에서 고개를 내밀고 윙크하거나 웃습니다. 현재 라운드의 캐릭터를 우선 사용하고, 그림체가 4종 미만이면 같은 8종의 스타일에서 다양하게 보충합니다. 일시정지, 동작 줄이기, 창 열기, 분할 비교 중에는 나타나지 않습니다.
 - **실시간**: 4초 폴링으로 다른 사람의 반응/댓글이 자동 반영.
 
 ---
@@ -101,5 +101,13 @@ API가 안 붙으면(오프라인 등) 앱은 자동으로 로컬 데모 모드�
 - 데이터는 Supabase → MySQL 이전 완료(이 저장소는 MySQL 백엔드 기준).
 - **스키마 자동 보강**: 앱 부팅 시 `lib/db.js`의 `ensureSchema()`가 필요한 컬럼/인덱스를 자동 추가합니다. 배포만 하면 DB 수동 작업(ALTER) 없이 최신 스키마가 적용됩니다.
 - **설정 위치**: 관리자 이름/팀장/입장 코드 해시 → `apps/web/public/js/config.js`. 아바타 스타일·카테고리·색상 팔레트도 같은 파일.
-- 로직과 라운드 변경 테스트는 `cd apps/web && npm test`로 실행합니다.
-- 브라우저 검증은 Playwright와 Chrome이 있는 환경에서 로컬 웹 앱을 실행한 뒤 `cd apps/web && node test/rounds.browser.mjs`로 진행합니다. `AXDEA_TEST_URL`과 `CHROME_PATH`로 로컬 주소 및 브라우저 경로를 지정할 수 있습니다. 테스트는 모의 API를 사용합니다.
+- 로직, 라운드 변경, 캐릭터 위치 테스트는 `cd apps/web && npm test`로 실행합니다.
+- 브라우저 검증은 Playwright와 Chrome이 있는 환경에서 로컬 웹 앱을 실행한 뒤 `cd apps/web && node test/rounds.browser.mjs`로 진행합니다. `AXDEA_TEST_URL`과 `CHROME_PATH`로 로컬 주소 및 브라우저 경로를 지정할 수 있습니다. 캐릭터 동작은 같은 위치에서 `node test/peek.browser.mjs`로 검증합니다. 테스트는 모의 API를 사용합니다.
+
+## 캐릭터 출처
+
+[DiceBear](https://www.dicebear.com/) 9.x에서 같은 캐릭터의 눈과 입을 바꿔 여러 표정을 만들고, 손과 동작을 덧붙였습니다.
+
+- [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [Adventurer](https://www.dicebear.com/styles/adventurer/) (Lisa Wischofsky), [Big Smile](https://www.dicebear.com/styles/big-smile/) (Ashley Seo), [Fun Emoji](https://www.dicebear.com/styles/fun-emoji/) (Davis Uche), [Micah](https://www.dicebear.com/styles/micah/) (Micah Lanier), [Personas](https://www.dicebear.com/styles/personas/) (Draftbit)
+- [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) · [Lorelei](https://www.dicebear.com/styles/lorelei/) (Lisa Wischofsky), [Notionists](https://www.dicebear.com/styles/notionists/) (Zoish)
+- [Bottts](https://www.dicebear.com/styles/bottts/) (Pablo Stanley) · [원본 안내](https://bottts.com/)

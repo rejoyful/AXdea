@@ -1,5 +1,6 @@
 // ===== AXdea — 앱 로직 =====
 import { CATEGORIES, COLORS, PANEL_COLORS, ACCESS_CODE_HASH, ADMIN_CODE_HASHES, TEAM_LEAD_NAME } from "./config.js";
+import { createPeeks } from "./peeks.js";
 import { showRoundDialog } from "./round-dialog.js";
 import { api } from "./api.js";
 import { icon } from "./icons.js";
@@ -31,7 +32,6 @@ const state = {
   coffeeCounts: {},   // idea_id -> '커피' 태그 댓글 수
   likeCounts: {},     // idea_id -> 좋아요 수
   myLikes: new Set(), // 내가 좋아요 누른 적 있는 idea_id
-  cat: null,          // 고양이 상태
   roundsEnabled: false, // 아카이브 구조 사용 가능 여부(DB 감지)
   activeRound: "lab-day", // 현재 진행 중인 라운드
   viewRound: "lab-day",   // 지금 보고 있는 라운드 (다르면 읽기 전용)
@@ -295,6 +295,7 @@ async function saveName() {
 
 // ---------- 캔버스 & 물리 ----------
 const stage = $("#stage");
+const peeks = createPeeks($("#peek-layer"), () => state.ideas);
 const R = () => (window.innerWidth <= 520 ? 32 : 44);
 // 스테이지가 아직 레이아웃 전이라 0으로 잡히면 뷰포트 기준으로 대체(오브제가 좌상단에 뭉치는 것 방지)
 const stageSize = () => ({
@@ -498,11 +499,16 @@ function placeBody(b) {
 }
 
 function loop() {
-  try { if (!document.querySelector(".modal-scrim:not([hidden]), #round-dialog[open]")) loopBody(); } catch (e) { if (!loop._warned) { console.error("[loop]", e); loop._warned = true; } }
+  try {
+    const modal = document.querySelector(".modal-scrim:not([hidden]), #round-dialog[open]");
+    peeks.enable(!modal && !state.paused && !effectiveSplit() && !stage.hasAttribute("aria-busy"));
+    if (!modal) loopBody();
+  } catch (e) {
+    if (!loop._warned) { console.error("[loop]", e); loop._warned = true; }
+  }
   requestAnimationFrame(loop);
 }
 function loopBody() {
-  const { W, H } = stageSize();
   const ids = [...state.bodies.keys()];
   // 이동 + (자기 영역의) 벽
   for (const id of ids) {
@@ -536,7 +542,6 @@ function loopBody() {
     if (b.hidden) continue;
     placeBody(b);
   }
-  if (!state.paused && !effectiveSplit()) updateCats(W, H);
 }
 
 // ---------- 라운드(주제) 분할 비교 ----------
@@ -594,15 +599,6 @@ function relayout(reposition = false) {
     }
   });
   renderPanels(regions);
-  const catsEl = $("#cats");
-  if (catsEl) catsEl.style.display = split ? "none" : "";
-  if (reposition && state.cats) {
-    state.cats.forEach((cat, i) => {
-      cat.x = W * (i + 1) / (state.cats.length + 1);
-      cat.y = H - 44;
-      placeCat(cat);
-    });
-  }
   const splitBtn = $("#split-btn");
   if (splitBtn) splitBtn.classList.toggle("on", split);
 }
@@ -665,161 +661,6 @@ async function openSplit() {
     $("#split-modal").hidden = true;
   };
   $("#split-modal").hidden = false;
-}
-
-// 고양이들: 종류별 5마리, 각자 다른 색·포즈·성격으로 아이디어 사이를 논다
-const CAT_TYPES = [
-  // target: nearest(가까운) / topLiked(인기) / roam(배회), sleepy: 자주 졸기, edge: 아래쪽 선호
-  { key: "lazy",    name: "느긋이", fur: "#e6b06a", furL: "#f6cd92", furD: "#c9924f", speed: 1.1, sitMin: 520, sitMax: 900, pounce: false, target: "nearest", sleepy: true },
-  { key: "playful", name: "폴짝이", fur: "#f2985a", furL: "#ffb98a", furD: "#d67b3d", speed: 3.6, sitMin: 110, sitMax: 230, pounce: true,  target: "nearest" },
-  { key: "aloof",   name: "새침이", fur: "#585560", furL: "#7c7883", furD: "#3f3c46", speed: 1.9, sitMin: 90,  sitMax: 200, pounce: false, target: "roam" },
-  { key: "clingy",  name: "응석이", fur: "#eae5dd", furL: "#ffffff", furD: "#cbc4b8", speed: 2.0, sitMin: 420, sitMax: 680, pounce: false, target: "topLiked" },
-  { key: "shy",     name: "부끄럼", fur: "#8b7d70", furL: "#ab9d8f", furD: "#6a5e53", speed: 2.9, sitMin: 90,  sitMax: 190, pounce: true,  target: "nearest", edge: true },
-];
-function catSVG() {
-  return `<div class="cat-inner"><svg class="cat-svg" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-    <path class="cat-tail cfd-s" d="M45 52 C60 50 60 32 51 31" fill="none" stroke-width="7" stroke-linecap="round"/>
-    <path class="cf" d="M18 56 C15 40 22 29 32 29 C42 29 49 40 46 56 Z"/>
-    <path class="cfl" d="M32 34 C26 34 22 42 23 56 L41 56 C42 42 38 34 32 34 Z"/>
-    <ellipse class="cfl" cx="26" cy="54" rx="5" ry="6.5"/>
-    <ellipse class="cfl" cx="38" cy="54" rx="5" ry="6.5"/>
-    <path class="cfd-s" d="M23.5 55 L28.5 55 M33.5 55 L38.5 55" stroke-width="0.9" stroke-linecap="round"/>
-    <g class="cat-head">
-      <path class="cf" d="M21 15 L18 3 L31 12 Z"/>
-      <path class="cf" d="M43 15 L46 3 L33 12 Z"/>
-      <path d="M23 13 L22 6 L30 12 Z" fill="#ffc9c9"/>
-      <path d="M41 13 L42 6 L34 12 Z" fill="#ffc9c9"/>
-      <circle class="cfl" cx="32" cy="22" r="15"/>
-      <circle cx="24.5" cy="26" r="3.2" fill="#ffb3b3" opacity="0.5"/>
-      <circle cx="39.5" cy="26" r="3.2" fill="#ffb3b3" opacity="0.5"/>
-      <g class="cat-eyes">
-        <ellipse cx="26.5" cy="21" rx="2.7" ry="3.8" fill="#2b2b2b"/>
-        <ellipse cx="37.5" cy="21" rx="2.7" ry="3.8" fill="#2b2b2b"/>
-        <circle cx="27.6" cy="19.5" r="1" fill="#fff"/>
-        <circle cx="38.6" cy="19.5" r="1" fill="#fff"/>
-      </g>
-      <g class="cat-eyes-closed" stroke="#2b2b2b" stroke-width="1.5" fill="none" stroke-linecap="round">
-        <path d="M23.6 21 q2.9 2.6 5.8 0"/>
-        <path d="M34.6 21 q2.9 2.6 5.8 0"/>
-      </g>
-      <path d="M30 25 L34 25 L32 27.4 Z" fill="#e26d6d"/>
-      <path d="M32 27.4 C32 29 30.4 29.6 29 29" fill="none" stroke="#d9825a" stroke-width="0.9" stroke-linecap="round"/>
-      <path d="M32 27.4 C32 29 33.6 29.6 35 29" fill="none" stroke="#d9825a" stroke-width="0.9" stroke-linecap="round"/>
-      <g class="whiskers" stroke="#b9b9b9" stroke-width="1" stroke-linecap="round" opacity="0.7">
-        <line x1="24" y1="25" x2="15" y2="24"/><line x1="24" y1="27" x2="15" y2="29"/>
-        <line x1="40" y1="25" x2="49" y2="24"/><line x1="40" y1="27" x2="49" y2="29"/>
-      </g>
-    </g>
-  </svg></div>`;
-}
-function initCats() {
-  const cont = $("#cats");
-  if (!cont) return;
-  cont.innerHTML = "";
-  const { W, H } = stageSize();
-  state.cats = CAT_TYPES.map((t, i) => {
-    const el = document.createElement("div");
-    el.className = "cat cat-" + t.key;
-    el.style.setProperty("--fur", t.fur);
-    el.style.setProperty("--fur-l", t.furL);
-    el.style.setProperty("--fur-d", t.furD);
-    el.innerHTML = catSVG() + `<div class="cat-name">${t.name}</div>`;
-    cont.appendChild(el);
-    placeCat({ el, x: W * (i + 1) / (CAT_TYPES.length + 1), y: H - 44, dir: 1 });
-    return { el, type: t, x: (W * (i + 1)) / (CAT_TYPES.length + 1), y: H - 44 - Math.random() * 30,
-             vx: (Math.random() < 0.5 ? -1 : 1) * (t.speed * 0.4), dir: 1, targetId: null, mode: "seek", sit: 0, sitTotal: 0, restTimer: 0 };
-  });
-}
-function hopCat(cat) {
-  cat.el.classList.remove("pounce");
-  void cat.el.offsetWidth; // 리플로우로 애니메이션 재시작
-  cat.el.classList.add("pounce");
-  setTimeout(() => cat.el.classList.remove("pounce"), 420);
-}
-function availableForCat(cat, b, id) {
-  if (b.dragging || b.hidden || b.hasAuthor || b.y < b.r + 52) return false;
-  return !state.cats.some((other) => other !== cat && other.targetId === id);
-}
-function nearestIdea(cat) {
-  let best = null, bd = Infinity;
-  state.bodies.forEach((b, id) => {
-    if (!availableForCat(cat, b, id)) return;
-    const d = Math.abs(b.x - cat.x) + Math.abs(b.y - cat.y) * 0.7;
-    if (d < bd) { bd = d; best = id; }
-  });
-  return best;
-}
-function pickCatTarget(cat) {
-  const t = cat.type;
-  if (t.target === "topLiked") {
-    let best = null, bl = -1;
-    state.bodies.forEach((b, id) => { if (!availableForCat(cat, b, id)) return; const l = state.likeCounts[id] || 0; if (l > bl) { bl = l; best = id; } });
-    return best;
-  }
-  if (t.target === "roam") return Math.random() < 0.004 ? nearestIdea(cat) : null; // 대부분 배회, 가끔만 올라탐
-  return nearestIdea(cat);
-}
-function placeCat(cat) {
-  cat.el.style.transform = `translate(${cat.x}px, ${cat.y}px)`;
-  cat.el.style.setProperty("--dir", cat.dir);
-}
-function updateCats(W, H) {
-  if (!state.cats) return;
-  state.cats.forEach((cat) => updateOneCat(cat, W, H));
-}
-function updateOneCat(cat, W, H) {
-  const t = cat.type;
-  const target = cat.targetId ? state.bodies.get(cat.targetId) : null;
-
-  // 아이디어 위에 올라타 앉기 (함께 이동)
-  if (cat.mode === "riding" && target && availableForCat(cat, target, cat.targetId)) {
-    const topY = target.y - target.r - 14;
-    cat.x += (target.x - cat.x) * 0.4;
-    cat.y += (topY - cat.y) * 0.4;
-    cat.sit -= 1;
-    cat.el.classList.add("sitting");
-    cat.el.classList.remove("walking");
-    // 성격상 졸음이 많은 고양이는 자리 잡은 뒤 눈 감고 존다
-    cat.el.classList.toggle("sleeping", !!(t.sleepy && cat.sit < cat.sitTotal - 45));
-    if (cat.sit <= 0) { cat.mode = "seek"; cat.targetId = null; cat.el.classList.remove("sleeping"); hopCat(cat); }
-    placeCat(cat);
-    return;
-  }
-  cat.el.classList.remove("sitting");
-
-  if (!target || !availableForCat(cat, target, cat.targetId)) {
-    cat.mode = "seek";
-    cat.targetId = pickCatTarget(cat);
-  }
-  const tgt = cat.targetId ? state.bodies.get(cat.targetId) : null;
-  if (tgt) {
-    const dx = tgt.x - cat.x;
-    cat.vx = Math.max(-t.speed, Math.min(t.speed, dx * 0.06));
-    if (Math.abs(cat.vx) > 0.25) cat.dir = cat.vx > 0 ? 1 : -1;
-    cat.x += cat.vx;
-    const topY = tgt.y - tgt.r - 14;
-    cat.y += (topY - cat.y) * 0.13;
-    cat.el.classList.toggle("walking", Math.abs(cat.vx) > 0.5);
-    cat.el.classList.remove("sleeping");
-    if (Math.hypot(tgt.x - cat.x, tgt.y - cat.y) < tgt.r + 22) {
-      cat.mode = "riding";
-      cat.sitTotal = t.sitMin + Math.floor(Math.random() * (t.sitMax - t.sitMin));
-      cat.sit = cat.sitTotal;
-      if (t.pounce) hopCat(cat);
-    }
-  } else {
-    // 바닥 배회
-    if (!cat.vx) cat.vx = t.speed * 0.4 * (cat.dir || 1);
-    cat.x += cat.vx;
-    if (cat.x < 44 || cat.x > W - 44) { cat.vx *= -1; cat.dir = cat.vx > 0 ? 1 : -1; }
-    const baseY = (t.edge ? H - 30 : H - 44);
-    cat.y += (baseY - cat.y) * 0.06;
-    cat.el.classList.toggle("walking", Math.abs(cat.vx) > 0.5);
-    // 느긋이는 배회 중에도 가끔 멈춰 존다
-    if (t.sleepy) { cat.restTimer++; const nap = (cat.restTimer % 620) > 400; cat.el.classList.toggle("sleeping", nap); if (nap) { cat.vx *= 0.55; cat.el.classList.remove("walking"); } }
-  }
-  cat.x = Math.max(30, Math.min(W - 30, cat.x));
-  placeCat(cat);
 }
 
 // ---------- 드래그 / 던지기 / 클릭 ----------
@@ -1475,6 +1316,7 @@ function updateRoundUI() {
 
 let boardVersion = 0;
 async function reloadBoard() {
+  peeks.enable(false);
   const version = ++boardVersion;
   _lastSplit = effectiveSplit();
   hideTip();
@@ -1816,7 +1658,6 @@ async function boot() {
     state.viewRound = state.activeRound;
     await validateSplit();
   }
-  initCats();
   await reloadBoard();
   requestAnimationFrame(loop);
   startSync();

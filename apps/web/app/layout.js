@@ -1,4 +1,5 @@
 import "./globals.css";
+import "./peeks.css";
 
 export const metadata = {
   title: "AXdea · 아이디어 놀이터",
